@@ -4,6 +4,9 @@ using QuasiMonteCarlo: KroneckerSample, GoldenSample
 using Distributions: Cauchy, Normal
 using Test
 
+"""Error QuasiMonteCarlo throws for invalid input: `AssertionError` in 0.4, `ArgumentError` from 0.5."""
+const InputError = Union{AssertionError, ArgumentError}
+
 struct AxisSample <: QuasiMonteCarlo.SamplingAlgorithm end
 
 function QuasiMonteCarlo.sample(n::Integer, d::Integer, ::AxisSample, ::Type{T}) where {T}
@@ -23,7 +26,7 @@ end
         @test Surrogates.sample(2, lb, ub, section) == [
             (T(-7.75), T(24), T(108)), (T(-7.25), T(24), T(116)),
         ]
-        @test_throws AssertionError Surrogates.sample(2, ub, lb, section)
+        @test_throws InputError Surrogates.sample(2, ub, lb, section)
     end
 end
 
@@ -87,13 +90,13 @@ end
     s = Surrogates.sample(n, lb, ub, SectionSample([constrained_val], RandomSample()))
     @test s isa Vector{Float64} && length(s) == n && all(x -> lb ≤ x ≤ ub, s)
     @test all(==(constrained_val), s)
-    @test_throws AssertionError Surrogates.sample(
+    @test_throws InputError Surrogates.sample(
         0, lb, ub, SectionSample([NaN64], RandomSample())
     )
-    @test_throws AssertionError Surrogates.sample(
+    @test_throws InputError Surrogates.sample(
         n, ub, lb, SectionSample([NaN64], RandomSample())
     )
-    @test_throws AssertionError Surrogates.sample(
+    @test_throws InputError Surrogates.sample(
         n, Float64[], Float64[], SectionSample(Float64[], RandomSample())
     )
 
