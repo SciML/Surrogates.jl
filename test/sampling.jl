@@ -4,8 +4,8 @@ using QuasiMonteCarlo: KroneckerSample, GoldenSample
 using Distributions: Cauchy, Normal
 using Test
 
-"""Error QuasiMonteCarlo throws for invalid input: `AssertionError` in 0.4, `ArgumentError` from 0.5."""
-const InputError = Union{AssertionError, ArgumentError}
+"""Errors QuasiMonteCarlo throws for invalid input: `AssertionError` in 0.4, the others from 0.5."""
+const InputError = Union{AssertionError, ArgumentError, DomainError, DimensionMismatch}
 
 struct AxisSample <: QuasiMonteCarlo.SamplingAlgorithm end
 
