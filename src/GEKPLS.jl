@@ -41,6 +41,8 @@ function values and input gradients are available at every training point.
   - `x`: vector of training points.
   - `y`: scalar response at each point in `x`.
   - `grads`: gradient at each point in `x`, in the same input-coordinate order.
+    Each entry can be a vector or tuple of partial derivatives, or the
+    one-element tuple returned by `Zygote.gradient(f, p)`.
   - `n_comp::Integer`: number of PLS components to retain.
   - `delta_x`: first-order Taylor-expansion step.
   - `lb`: lower bound for each input coordinate.
@@ -204,7 +206,7 @@ function GEKPLS(
     xlimits = hcat(lb, ub)
     X = vector_of_tuples_to_matrix(x_vec)
     y = reshape(y_vec, (size(X, 1), 1))
-    grads = vector_of_tuples_to_matrix2(grads_vec)
+    grads = _gradients_to_matrix(grads_vec, size(X, 2))
 
     _check_pls_bounds("GEKPLS", X, xlimits)
 
@@ -838,14 +840,26 @@ function vector_of_tuples_to_matrix(v)
     return K
 end
 
-function vector_of_tuples_to_matrix2(v)
-    #convert gradients into matrix form
-    num_rows = length(v)
-    num_cols = length(first(first(v)))
-    K = zeros(num_rows, num_cols)
-    for row in 1:num_rows
+# `Zygote.gradient(f, p)` wraps the gradient of a one-argument function in a
+# one-element tuple; a plain vector or tuple of partials is taken as is.
+_unwrap_gradient(g::Tuple{Any}) = only(g)
+_unwrap_gradient(g) = g
+
+function _gradients_to_matrix(v, num_cols)
+    K = zeros(length(v), num_cols)
+    for (row, g) in enumerate(v)
+        gr = _unwrap_gradient(g)
+        if length(gr) != num_cols
+            throw(
+                ArgumentError(
+                    "GEKPLS needs $num_cols partial derivatives per training point, " *
+                        "but gradient $row has $(length(gr)). Pass one vector or tuple " *
+                        "of partials per point, or the output of `Zygote.gradient`."
+                )
+            )
+        end
         for col in 1:num_cols
-            K[row, col] = v[row][1][col]
+            K[row, col] = gr[col]
         end
     end
     return K

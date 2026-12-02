@@ -333,6 +333,25 @@ end
         @test g(reshape([1.0, 2.0, 3.0], 1, 3)) ≈ g((1.0, 2.0, 3.0))
     end
 
+    @testset "gradients given as plain vectors or tuples" begin
+        # Only the one-element tuples returned by `Zygote.gradient` used to be
+        # accepted; a vector of partials per point raised a `BoundsError`.
+        g_zygote = GEKPLS(x, y, grads, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+        pt = (1.0, 2.0, 3.0)
+        for plain in (
+                [collect(only(gr)) for gr in grads],
+                [Tuple(only(gr)) for gr in grads],
+            )
+            g = GEKPLS(x, y, plain, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+            @test g.grads == g_zygote.grads
+            @test g(pt) ≈ g_zygote(pt)
+            g_kw = GEKPLS(x, y, plain, lb, ub)
+            @test g_kw(pt) ≈ GEKPLS(x, y, grads, lb, ub)(pt)
+        end
+        short = [collect(only(gr))[1:2] for gr in grads]
+        @test_throws ArgumentError GEKPLS(x, y, short, lb, ub)
+    end
+
     @testset "training points outside the bounds are rejected" begin
         # This used to print a diagnostic and return `nothing`, so the caller
         # got a `Nothing` where a surrogate was expected.
