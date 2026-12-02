@@ -322,7 +322,7 @@ function SurrogatesBase.update!(g::GEKPLS, x_tup, y_val, grad_tup)
         )
     end
     new_x = vector_of_tuples_to_matrix(pts)
-    new_grads = vector_of_tuples_to_matrix(grads)
+    new_grads = _gradients_to_matrix(grads, d)
     # See `Kriging.update!`: a duplicate is a no-op here, not an error. Checked
     # on the merged samples, so a repetition *within* a batch is caught too.
     x_all = vcat(g.x, pts)
@@ -858,8 +858,10 @@ function _gradients_to_matrix(v, num_cols)
                 )
             )
         end
-        for col in 1:num_cols
-            K[row, col] = gr[col]
+        # Iterate rather than index, so partials are read in coordinate order
+        # whatever indices the vector uses (e.g. a zero-based `OffsetArray`).
+        for (col, partial) in enumerate(gr)
+            K[row, col] = partial
         end
     end
     return K
