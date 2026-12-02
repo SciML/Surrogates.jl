@@ -87,7 +87,7 @@ Third, hyperparameter fitting is posed as an `OptimizationProblem` and handed to
 
 # Research impact statement
 
-`Surrogates.jl` is used as a component by registered Julia packages in several fields: `ADRIA.jl`, a reef restoration decision-support platform from the Australian Institute of Marine Science; `AeroFuse.jl` (formerly `AeroMDAO.jl`), for aircraft design analysis; `Agtor.jl`, an agricultural systems model; `MaterialPointGenerator.jl`, for material point method landslide simulations; and `VariogramAnalysis.jl`, an implementation of the VARS global sensitivity analysis method [@razavi2016vars]. The repository has 383 stars and 78 forks, and has been the subject of several Google Summer of Code projects within the SciML organization.
+`Surrogates.jl` is used as a component by registered Julia packages in several fields: `Agtor.jl`, an agricultural systems model; `Sirens.jl`, a hybrid and multiscale simulation environment; and `VariogramAnalysis.jl`, an implementation of the VARS global sensitivity analysis method [@razavi2016vars]. It is also a dependency of `SpectralFitting.jl`, for X-ray spectral fitting in astrophysics, and of the SciML benchmark suite. The repository has 383 stars and 78 forks, and has been the subject of several Google Summer of Code projects within the SciML organization.
 
 # AI usage disclosure
 
