@@ -1,5 +1,6 @@
 using Surrogates
 using Zygote
+using OffsetArrays
 using Test
 using Random
 include("testutils.jl")
@@ -332,6 +333,44 @@ end
         # `differences` as a `1 x 1 x d` array and raise there.
         @test g((1.0, 2.0, 3.0)) ≈ g([1.0, 2.0, 3.0])
         @test g(reshape([1.0, 2.0, 3.0], 1, 3)) ≈ g((1.0, 2.0, 3.0))
+    end
+
+    @testset "gradients given as plain vectors or tuples" begin
+        g_zygote = GEKPLS(x, y, grads, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+        pt = (1.0, 2.0, 3.0)
+        for plain in (
+                [collect(only(gr)) for gr in grads],
+                [Tuple(only(gr)) for gr in grads],
+            )
+            g = GEKPLS(x, y, plain, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+            @test g.grads == g_zygote.grads
+            @test g(pt) ≈ g_zygote(pt)
+            g_kw = GEKPLS(x, y, plain, lb, ub)
+            @test g_kw(pt) ≈ GEKPLS(x, y, grads, lb, ub)(pt)
+        end
+        short = [collect(only(gr))[1:2] for gr in grads]
+        @test_throws ArgumentError GEKPLS(x, y, short, lb, ub)
+    end
+
+    @testset "gradient vectors need not be one-based" begin
+        f(p) = p[1]^2 - 2 * p[2] + 3 * p[1] * p[3]
+        df(p) = [2 * p[1] + 3 * p[3], -2.0, 3 * p[1]]
+        fy = f.(x)
+        analytic = reduce(vcat, permutedims(df(p)) for p in x)
+        zero_based = [OffsetArray(df(p), 0:2) for p in x]
+        pt = (1.0, 2.0, 3.0)
+        g = GEKPLS(x, fy, zero_based, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+        g_ref = GEKPLS(x, fy, df.(x), 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+        @test g.grads == analytic
+        @test g(pt) == g_ref(pt)
+        g_wrapped = GEKPLS(x, fy, [(gr,) for gr in zero_based], lb, ub)
+        @test g_wrapped(pt) == GEKPLS(x, fy, df.(x), lb, ub)(pt)
+
+        new_p = (0.5, -1.5, 2.5)
+        update!(g, new_p, f(new_p), OffsetArray(df(new_p), 0:2))
+        update!(g_ref, new_p, f(new_p), df(new_p))
+        @test g.grads == g_ref.grads
+        @test g(pt) == g_ref(pt)
     end
 
     @testset "training points outside the bounds are rejected" begin

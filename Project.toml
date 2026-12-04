@@ -57,6 +57,7 @@ KernelFunctions = "0.10, 0.11"
 LIBSVM = "0.8"
 LinearAlgebra = "1.10"
 NNlib = "0.9"
+OffsetArrays = "1"
 Optimisers = "0.4.4"
 OptimizationOptimJL = "0.4.16"
 PolyChaos = "2.1.2"
@@ -86,6 +87,7 @@ Flux = "587475ba-b771-5e3f-ad9e-33799f191a9c"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 GaussianMixtures = "cc18c42c-b769-54ff-9e2a-b28141a64aae"
 LIBSVM = "b1bec4e5-fd48-53fe-b0cb-9723c09d164b"
+OffsetArrays = "6fe1bfb0-de20-5000-8ca7-80f57d26f881"
 Optimisers = "3bd65402-5787-11e9-1adc-39752487f4e2"
 PolyChaos = "8d666b04-775d-5f6e-b778-5ac7c70f65a3"
 QuadGK = "1fd47b50-473d-5c70-9696-f719f8f3bcdc"
@@ -98,4 +100,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 XGBoost = "009559a3-9522-5dbb-924b-0b6ed2b22bb9"
 
 [targets]
-test = ["AbstractGPs", "Aqua", "Cubature", "SafeTestsets", "SciMLTesting", "Serialization", "Flux", "ForwardDiff", "GaussianMixtures", "LIBSVM", "Optimisers", "PolyChaos", "QuadGK", "Random", "StableRNGs", "Test", "XGBoost"]
+test = ["AbstractGPs", "Aqua", "Cubature", "SafeTestsets", "SciMLTesting", "Serialization", "Flux", "ForwardDiff", "GaussianMixtures", "LIBSVM", "OffsetArrays", "Optimisers", "PolyChaos", "QuadGK", "Random", "StableRNGs", "Test", "XGBoost"]
