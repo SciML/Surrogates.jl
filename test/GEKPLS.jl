@@ -1,7 +1,37 @@
 using Surrogates
 using Zygote
+using OffsetArrays
 using Test
+using Random
 include("testutils.jl")
+
+@testset "Projected pairwise distances" begin
+    weights = [0.5 -3.0 0.0; 2.0 1.0 1.0]
+    for T in (Float32, Float64, BigFloat)
+        X = T[0.1 -2.13; 4.4 0.07; 3.2 5.4; -1.51 2.19]
+        d, pairs = Surrogates._projected_cross_distances(X, weights)
+        @test pairs == [1 2; 1 3; 1 4; 2 3; 2 4; 3 4]
+        raw = Float64.(X[pairs[:, 1], :] .- X[pairs[:, 2], :])
+        @test d ≈ raw .^ 2 * weights .^ 2
+        @test eltype(d) === Float64
+    end
+
+    setprecision(BigFloat, 8) do
+        setrounding(BigFloat, RoundDown) do
+            X = reshape(BigFloat[1, 512], 2, 1)
+            W = ones(1, 1)
+            raw, _ = Surrogates.cross_distances(X)
+            d, _ = Surrogates._projected_cross_distances(X, W)
+            @test d == Surrogates.componentwise_distance_PLS(raw, "squar_exp", 1, W)
+        end
+    end
+
+    X = reshape(collect(1.0:(256 * 16)), 256, 16)
+    weights = ones(16, 2)
+    bytes = @allocated Surrogates._projected_cross_distances(X, weights)
+    full_distance_bytes = binomial(size(X, 1), 2) * size(X, 2) * sizeof(eltype(X))
+    @test bytes < full_distance_bytes
+end
 
 # Accuracy assertions here are one-sided bounds with the measured value in a
 # comment. They used to be two-sided `isapprox(rmse, pinned, atol)` bands, which
@@ -122,6 +152,18 @@ end
     y_pred = g.(x_test)
     rmse = sqrt(sum(((y_pred - y_true) .^ 2) / n_test))
     @test rmse < 26.0  # 22.81
+end
+
+@testset "GEKPLS recovers its trend at equal correlations" begin
+    points = [(a, b) for a in (-1.0, 1.0) for b in (-1.0, 1.0)]
+    surface(p) = 3.0 + p[1] * p[2]
+    g = GEKPLS(
+        points, surface.(points), gradient.(surface, points),
+        [-1.0, -1.0], [1.0, 1.0]; n_comp = 1, extra_points = 0, theta = [1.0e-6]
+    )
+    trend = g.y_mean + g.y_std * only(g.beta)
+    @test g((0.0, 0.0)) ≈ trend
+    @test g((1.0e6, 1.0e6)) ≈ trend
 end
 
 ## sphere function tests
@@ -293,6 +335,44 @@ end
         @test g(reshape([1.0, 2.0, 3.0], 1, 3)) ≈ g((1.0, 2.0, 3.0))
     end
 
+    @testset "gradients given as plain vectors or tuples" begin
+        g_zygote = GEKPLS(x, y, grads, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+        pt = (1.0, 2.0, 3.0)
+        for plain in (
+                [collect(only(gr)) for gr in grads],
+                [Tuple(only(gr)) for gr in grads],
+            )
+            g = GEKPLS(x, y, plain, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+            @test g.grads == g_zygote.grads
+            @test g(pt) ≈ g_zygote(pt)
+            g_kw = GEKPLS(x, y, plain, lb, ub)
+            @test g_kw(pt) ≈ GEKPLS(x, y, grads, lb, ub)(pt)
+        end
+        short = [collect(only(gr))[1:2] for gr in grads]
+        @test_throws ArgumentError GEKPLS(x, y, short, lb, ub)
+    end
+
+    @testset "gradient vectors need not be one-based" begin
+        f(p) = p[1]^2 - 2 * p[2] + 3 * p[1] * p[3]
+        df(p) = [2 * p[1] + 3 * p[3], -2.0, 3 * p[1]]
+        fy = f.(x)
+        analytic = reduce(vcat, permutedims(df(p)) for p in x)
+        zero_based = [OffsetArray(df(p), 0:2) for p in x]
+        pt = (1.0, 2.0, 3.0)
+        g = GEKPLS(x, fy, zero_based, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+        g_ref = GEKPLS(x, fy, df.(x), 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+        @test g.grads == analytic
+        @test g(pt) == g_ref(pt)
+        g_wrapped = GEKPLS(x, fy, [(gr,) for gr in zero_based], lb, ub)
+        @test g_wrapped(pt) == GEKPLS(x, fy, df.(x), lb, ub)(pt)
+
+        new_p = (0.5, -1.5, 2.5)
+        update!(g, new_p, f(new_p), OffsetArray(df(new_p), 0:2))
+        update!(g_ref, new_p, f(new_p), df(new_p))
+        @test g.grads == g_ref.grads
+        @test g(pt) == g_ref(pt)
+    end
+
     @testset "training points outside the bounds are rejected" begin
         # This used to print a diagnostic and return `nothing`, so the caller
         # got a `Nothing` where a surrogate was expected.
@@ -397,14 +477,38 @@ end
     @test err(fitted) < err(given)
 
     @testset "update! refits when fitting is on" begin
+        # The constructor's Latin-hypercube starts are random. Seed them so the
+        # pre-update optimum is reproducible rather than depending on test order.
+        Random.seed!(627)
         g = GEKPLS(
             x, y, grads, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01]; optimize_theta = true
         )
         before = copy(g.theta)
-        new_p = (0.5, 7.0, 7.0)
-        update!(g, new_p, welded_beam(new_p), gradient(welded_beam, new_p)[1])
-        @test length(g.x) == 61
+        # One point can leave the local refit at its starting theta exactly. Add
+        # a fixed batch instead so the extended design has a clear refit signal.
+        new_pts = sample(10, lb, ub, GoldenSample())
+        new_y = welded_beam.(new_pts)
+        new_grads = first.(gradient.(welded_beam, new_pts))
+        update!(g, new_pts, new_y, new_grads)
+        @test length(g.x) == 70
         @test g.theta != before
+    end
+
+    @testset "update! refits after one new observation" begin
+        Random.seed!(627)
+        g = GEKPLS(
+            x, y, grads, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01]; optimize_theta = true
+        )
+        frozen = GEKPLS(
+            x, y, grads, 2, 1.0e-4, lb, ub, 2, copy(g.theta); optimize_theta = false
+        )
+        point = sample(10, lb, ub, GoldenSample())[5]
+        response = welded_beam(point)
+        grad = gradient(welded_beam, point)[1]
+        update!(g, point, response, grad)
+        update!(frozen, point, response, grad)
+        @test length(g.x) == 61
+        @test g.reduced_likelihood_function_value > frozen.reduced_likelihood_function_value
     end
 
     @testset "the keyword front-end passes it through" begin

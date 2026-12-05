@@ -41,6 +41,8 @@ function values and input gradients are available at every training point.
   - `x`: vector of training points.
   - `y`: scalar response at each point in `x`.
   - `grads`: gradient at each point in `x`, in the same input-coordinate order.
+    Each entry can be a vector or tuple of partial derivatives, or the
+    one-element tuple returned by `Zygote.gradient(f, p)`.
   - `n_comp::Integer`: number of PLS components to retain.
   - `delta_x`: first-order Taylor-expansion step.
   - `lb`: lower bound for each input coordinate.
@@ -143,9 +145,8 @@ function _gekpls_fit(
     X_after_std, y_after_std, X_offset, y_mean, X_scale, y_std = standardization(
         X_after_PLS, y_after_PLS
     )
-    D, ij = cross_distances(X_after_std)
     pls_mean_reshaped = reshape(pls_mean, (size(X, 2), n_comp))
-    d = componentwise_distance_PLS(D, "squar_exp", n_comp, pls_mean_reshaped)
+    d, ij = _projected_cross_distances(X_after_std, pls_mean_reshaped)
     nt = size(X_after_PLS, 1)
     if optimize_theta
         theta = _optimize_theta(
@@ -205,7 +206,7 @@ function GEKPLS(
     xlimits = hcat(lb, ub)
     X = vector_of_tuples_to_matrix(x_vec)
     y = reshape(y_vec, (size(X, 1), 1))
-    grads = vector_of_tuples_to_matrix2(grads_vec)
+    grads = _gradients_to_matrix(grads_vec, size(X, 2))
 
     _check_pls_bounds("GEKPLS", X, xlimits)
 
@@ -238,7 +239,9 @@ end
 function _gekpls_predict(g::GEKPLS, pts)
     r, n_eval = _gekpls_correlations(g, pts)
     f = ones(n_eval, 1)
-    y_ = (f * g.beta) + (r * g.gamma)
+    # The constant trend makes the kriging weights sum to zero.
+    centered_r = r .- mean(r; dims = 2)
+    y_ = (f * g.beta) + (centered_r * g.gamma)
     y = g.y_mean .+ g.y_std * y_
     return y[1]
 end
@@ -319,7 +322,7 @@ function SurrogatesBase.update!(g::GEKPLS, x_tup, y_val, grad_tup)
         )
     end
     new_x = vector_of_tuples_to_matrix(pts)
-    new_grads = vector_of_tuples_to_matrix(grads)
+    new_grads = _gradients_to_matrix(grads, d)
     # See `Kriging.update!`: a duplicate is a no-op here, not an error. Checked
     # on the merged samples, so a repetition *within* a batch is caught too.
     x_all = vcat(g.x, pts)
@@ -562,6 +565,29 @@ function cross_distances(X)
         D[ll_0:ll_1, :] = -(X[(k + 1):n_samples, :] .- X[k, :]')
     end
     return D, Int.(ij)
+end
+
+function _projected_cross_distances(X, coeff_pls)
+    n, dimensions = size(X)
+    pairs = binomial(n, 2)
+    ij = Matrix{Int}(undef, pairs, 2)
+    weights = coeff_pls .^ 2
+    projected = Matrix{promote_type(Float64, eltype(weights))}(undef, pairs, size(weights, 2))
+    squared = Matrix{Float64}(undef, n, dimensions)
+    offset = 0
+    @views for i in 1:(n - 1)
+        count = n - i
+        rows = (offset + 1):(offset + count)
+        block = squared[1:count, :]
+        current = X[i:i, :]
+        following = X[(i + 1):n, :]
+        @. block = Float64(-(following - current))^2
+        mul!(projected[rows, :], block, weights)
+        ij[rows, 1] .= i
+        ij[rows, 2] .= (i + 1):n
+        offset += count
+    end
+    return projected, ij
 end
 
 """
@@ -814,14 +840,28 @@ function vector_of_tuples_to_matrix(v)
     return K
 end
 
-function vector_of_tuples_to_matrix2(v)
-    #convert gradients into matrix form
-    num_rows = length(v)
-    num_cols = length(first(first(v)))
-    K = zeros(num_rows, num_cols)
-    for row in 1:num_rows
-        for col in 1:num_cols
-            K[row, col] = v[row][1][col]
+# `Zygote.gradient(f, p)` wraps the gradient of a one-argument function in a
+# one-element tuple; a plain vector or tuple of partials is taken as is.
+_unwrap_gradient(g::Tuple{Any}) = only(g)
+_unwrap_gradient(g) = g
+
+function _gradients_to_matrix(v, num_cols)
+    K = zeros(length(v), num_cols)
+    for (row, g) in enumerate(v)
+        gr = _unwrap_gradient(g)
+        if length(gr) != num_cols
+            throw(
+                ArgumentError(
+                    "GEKPLS needs $num_cols partial derivatives per training point, " *
+                        "but gradient $row has $(length(gr)). Pass one vector or tuple " *
+                        "of partials per point, or the output of `Zygote.gradient`."
+                )
+            )
+        end
+        # Iterate rather than index, so partials are read in coordinate order
+        # whatever indices the vector uses (e.g. a zero-based `OffsetArray`).
+        for (col, partial) in enumerate(gr)
+            K[row, col] = partial
         end
     end
     return K
