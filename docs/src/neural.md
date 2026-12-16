@@ -1,6 +1,6 @@
 # Neural Network Surrogate Tutorial
 
-It's possible to define a neural network as a surrogate, using Flux.
+It's possible to define a neural network as a surrogate, using [Lux](https://lux.csail.mit.edu/).
 This is useful because we can call optimization methods on it.
 
 ```@docs
@@ -15,7 +15,7 @@ First of all we will define the `Schaffer` function we are going to build a surr
 using Plots
 default(c = :matter, legend = false, xlabel = "x", ylabel = "y")
 using Surrogates
-using Flux
+using Lux, Optimisers
 
 function schaffer(x)
     x1 = x[1]

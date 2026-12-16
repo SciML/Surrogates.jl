@@ -95,7 +95,7 @@ lobachevsky_integral(loba::LobachevskySurrogate,lb,ub)
   - Support vector machine surrogate, requires `using LIBSVM`.
   - Gradient boosted trees surrogate, requires `using XGBoost`; documented in
     the [XGBoost Surrogate Tutorial](@ref).
-  - Neural network surrogate, requires `using Flux`; documented in the
+  - Neural network surrogate, requires `using Lux, Optimisers`; documented in the
     [Neural Network Surrogate Tutorial](@ref).
 
 ```@docs

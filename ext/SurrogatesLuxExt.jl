@@ -1,11 +1,11 @@
-module SurrogatesFluxExt
+module SurrogatesLuxExt
 
-using Flux: Chain, Dense
-using NNlib: relu
+using Lux: AutoZygote, Chain, Dense, MSELoss, StatefulLuxLayer, Training, relu
+using Random: default_rng
 using Statistics: mean, std
 using Surrogates: NeuralSurrogate, Surrogates
 
-import Flux
+import Lux
 import Optimisers
 import Surrogates: GENNSurrogate
 import SurrogatesBase
@@ -23,9 +23,36 @@ function _check_n_epochs(name, n_epochs)
     return nothing
 end
 
+# The network with freshly initialized parameters, bundled into a callable.
+#
+# Parameters take the element type of the training data. `Lux.setup` returns
+# `Float32`, which would silently round `Float64` samples and responses.
+function _initialize(model, ::Type{T}) where {T}
+    ps, st = Lux.setup(default_rng(), model)
+    to_data_precision(a) = a isa AbstractArray{<:AbstractFloat} ? T.(a) : a
+    return StatefulLuxLayer(
+        model, Lux.recursive_map(to_data_precision, ps), Lux.recursive_map(to_data_precision, st)
+    )
+end
+
+# Run `n_epochs` full-batch steps on `loss(network)` and return the trained network,
+# in test mode so that layers such as `Dropout` and `BatchNorm` predict deterministically.
+function _train(loss, network, opt, n_epochs)
+    objective = function (model, ps, st, _)
+        net = StatefulLuxLayer(model, ps, st)
+        value = loss(net)
+        return value, net.st, (;)
+    end
+    state = Training.TrainState(network.model, network.ps, Lux.trainmode(network.st), opt)
+    for _ in 1:n_epochs
+        _, _, _, state = Training.single_train_step!(AutoZygote(), objective, nothing, state)
+    end
+    return StatefulLuxLayer(state.model, state.parameters, Lux.testmode(state.states))
+end
+
 """
     NeuralSurrogate(x, y, lb, ub; model = Chain(Dense(length(x[1]), 1)),
-                                 loss = Flux.mse,
+                                 loss = Lux.MSELoss(),
                                  opt = Optimisers.Adam(1e-3),
                                  n_epochs = 10)
 
@@ -38,40 +65,35 @@ end
 
 # Keyword Arguments
 
-  - `model`: Flux Chain
-  - `loss`: loss function from minimization
+  - `model`: Lux model. Its parameters are initialized from the global random
+    number generator, in the precision of the training data.
+  - `loss`: function of `(predictions, responses)` to minimize
   - `opt`: Optimiser defined using Optimisers.jl
   - `n_epochs`: number of epochs for training
 """
 function Surrogates.NeuralSurrogate(
         x, y, lb, ub; model = Chain(Dense(length(x[1]), 1)),
-        loss = Flux.mse, opt = Optimisers.Adam(1.0e-3),
+        loss = MSELoss(), opt = Optimisers.Adam(1.0e-3),
         n_epochs::Int = 10
     )
     _check_n_epochs("NeuralSurrogate", n_epochs)
-    # Flux wants features-by-samples matrices; the surrogate stores the samples
+    # Lux wants features-by-samples matrices; the surrogate stores the samples
     # themselves. See the note on the struct fields below for why.
     X = _design_matrix(x)
     Y = _response_matrix(y)
-    opt_state = Flux.setup(opt, model)
-    for _ in 1:n_epochs
-        grads = Flux.gradient(model) do m
-            result = m(X)
-            loss(result, Y)
-        end
-        Optimisers.update!(opt_state, model, grads[1])
-    end
-    ps = Optimisers.trainables(model)
+    network = _train(
+        net -> loss(net(X), Y), _initialize(model, float(eltype(X))), opt, n_epochs
+    )
     # Stored as a vector of points and a vector of responses, the layout every
     # other surrogate uses and the one the optimizers assume: `length(surr.x)`
     # is the sample count and `surr.x[i]` is a point.
     return NeuralSurrogate(
         _columns_as_points(X), _columns_as_responses(Y),
-        model, loss, opt, ps, n_epochs, lb, ub
+        network, loss, opt, network.ps, n_epochs, lb, ub
     )
 end
 
-# One query point as a features-by-1 matrix, the shape Flux expects for a single
+# One query point as a features-by-1 matrix, the shape Lux expects for a single
 # sample. `reshape` rather than a copy, so reverse-mode AD can push a gradient
 # back through a call.
 _query_matrix(val::Number) = reshape([val], 1, 1)
@@ -83,7 +105,7 @@ _query_matrix(val::AbstractMatrix) = val
 A prediction in the same shape as the responses the surrogate was fitted to: a
 scalar for a single-output model, a vector for a multi-output one.
 
-Flux hands back a `k x 1` matrix even when `k == 1`, and the optimizers compare
+Lux hands back a `k x 1` matrix even when `k == 1`, and the optimizers compare
 responses with `<`. A model chain ending in `first` already returns a `Number`;
 that case passes straight through.
 """
@@ -102,9 +124,9 @@ _predict(my_neural::NeuralSurrogate, val) = vec(my_neural.model(_query_matrix(va
 (my_neural::NeuralSurrogate)(val::Tuple) = _predict(my_neural, val)
 (my_neural::NeuralSurrogate)(val) = _predict(my_neural, val)
 
-# The two conversions at the Flux boundary. Everything above the boundary keeps
+# The two conversions at the Lux boundary. Everything above the boundary keeps
 # the package's own layout — a vector of points, a vector of responses — and only
-# these turn it into the features-by-samples / outputs-by-samples matrices Flux
+# these turn it into the features-by-samples / outputs-by-samples matrices Lux
 # consumes.
 
 # The columns of a training matrix, back in the package's sample layout.
@@ -134,7 +156,7 @@ end
 # give a 1x2 row where a 2x1 column is meant — so callers must resolve
 # single-versus-batch first.
 function _response_matrix(y)
-    # An `n_outputs x n_samples` matrix is already in the layout Flux wants.
+    # An `n_outputs x n_samples` matrix is already in the layout Lux wants.
     # `first(y)` is a number for a matrix too, so without this the branch below
     # flattened it to a `1 x (k*n)` row and the loss saw the wrong shape.
     y isa AbstractMatrix && return float.(y)
@@ -160,15 +182,8 @@ function SurrogatesBase.update!(my_n::NeuralSurrogate, x_new, y_new)
     X = _design_matrix(added_x)
     Y = _response_matrix(added_y)
 
-    opt_state = Flux.setup(my_n.opt, my_n.model)
-    for _ in 1:(my_n.n_epochs)
-        grads = Flux.gradient(my_n.model) do m
-            result = m(X)
-            my_n.loss(result, Y)
-        end
-        Optimisers.update!(opt_state, my_n.model, grads[1])
-    end
-    my_n.ps = Optimisers.trainables(my_n.model)
+    my_n.model = _train(net -> my_n.loss(net(X), Y), my_n.model, my_n.opt, my_n.n_epochs)
+    my_n.ps = my_n.model.ps
     my_n.x = x_all
     my_n.y = y_all
     return nothing
@@ -296,6 +311,8 @@ function _normalize_dydx(dydx, n_inputs, n_outputs, n_samples)
     end
 end
 
+_output_sum(out, out_idx) = sum(view(out, out_idx, :))
+
 function _compute_gradient_loss(model, x_normalized, dydx_true, n_inputs, n_outputs, is_normalize, x_std, y_std)
     n_samples = size(x_normalized, 2)
     ndims(dydx_true) == 3 || throw(ArgumentError("dydx must have dimensions (n_outputs, n_inputs, n_samples)"))
@@ -315,7 +332,9 @@ function _compute_gradient_loss(model, x_normalized, dydx_true, n_inputs, n_outp
             grad_true_scaled = grad_true
         end
 
-        dydx_pred = Zygote.gradient(z -> sum(model(z)[out_idx, :]), x_normalized)[1]
+        # Lux differentiates through this inner gradient only when the network is
+        # a visible part of a composition, not captured in a closure.
+        dydx_pred = Zygote.gradient(Base.Fix2(_output_sum, out_idx) ∘ model, x_normalized)[1]
         gradient_loss += sum((dydx_pred .- grad_true_scaled) .^ 2)
     end
 
@@ -323,32 +342,23 @@ function _compute_gradient_loss(model, x_normalized, dydx_true, n_inputs, n_outp
     return gradient_loss / (n_samples * n_outputs * n_inputs)
 end
 
-function _train_genn!(
+function _train_genn(
         model, x_normalized, y_normalized, dydx_processed, opt, n_epochs, gamma,
         n_inputs, n_outputs, is_normalize, x_std, y_std
     )
-    opt_state = Flux.setup(opt, model)
+    return _train(model, opt, n_epochs) do m
+        value_loss = MSELoss()(m(x_normalized), y_normalized)
 
-    for _ in 1:n_epochs
-        grads = Flux.gradient(model) do m
-            y_pred = m(x_normalized)
-            value_loss = Flux.mse(y_pred, y_normalized)
-
-            gradient_loss = 0.0
-            if dydx_processed !== nothing
-                gradient_loss = _compute_gradient_loss(
-                    m, x_normalized, dydx_processed,
-                    n_inputs, n_outputs, is_normalize, x_std, y_std
-                )
-            end
-
-            return value_loss + gamma * gradient_loss
+        gradient_loss = 0.0
+        if dydx_processed !== nothing
+            gradient_loss = _compute_gradient_loss(
+                m, x_normalized, dydx_processed,
+                n_inputs, n_outputs, is_normalize, x_std, y_std
+            )
         end
 
-        Optimisers.update!(opt_state, model, grads[1])
+        return value_loss + gamma * gradient_loss
     end
-
-    return Optimisers.trainables(model)
 end
 
 """
@@ -376,7 +386,9 @@ Gradient-Enhanced Neural Network (GENN) surrogate model.
 
 # Keyword Arguments
 
-  - `model`: Flux Chain model (default: 2 hidden layers with 12 neurons each)
+  - `model`: Lux model (default: 2 hidden layers with 12 neurons each). Its
+    parameters are initialized from the global random number generator, in the
+    precision of the training data.
   - `opt`: Optimiser defined using Optimisers.jl (default: Adam with learning rate 0.05)
   - `n_epochs`: Number of epochs for training (default: 1000)
   - `gamma`: Gradient-enhancement coefficient (default: 1.0). Higher values weight gradient errors more.
@@ -450,14 +462,14 @@ function GENNSurrogate(
     # Train the model
     x_std_for_training = is_normalize ? x_std : ones(size(x_mat, 1), 1)
     y_std_for_training = is_normalize ? y_std : ones(size(y_mat, 1), 1)
-    ps = _train_genn!(
-        model, x_normalized, y_normalized, dydx_processed, opt, n_epochs, gamma,
+    network = _train_genn(
+        _initialize(model, float(eltype(x_mat))), x_normalized, y_normalized, dydx_processed, opt, n_epochs, gamma,
         n_inputs, n_outputs, is_normalize, x_std_for_training, y_std_for_training
     )
 
     return GENNSurrogate(
         _columns_as_points(x_mat), _columns_as_responses(y_mat), dydx_processed,
-        model, opt, ps, n_epochs, lb, ub, gamma,
+        network, opt, network.ps, n_epochs, lb, ub, gamma,
         x_mean, x_std, y_mean, y_std, is_normalize
     )
 end
@@ -660,10 +672,11 @@ function SurrogatesBase.update!(genn::GENNSurrogate, x_new, y_new; dydx_new = no
     y_std_for_training = genn.is_normalize && genn.y_std !== nothing ? genn.y_std : ones(size(y_combined, 1), 1)
 
     # Retrain on combined data
-    genn.ps = _train_genn!(
+    genn.model = _train_genn(
         genn.model, x_normalized, y_normalized, genn.dydx, genn.opt,
         genn.n_epochs, genn.gamma, n_inputs, n_outputs, genn.is_normalize, x_std_for_training, y_std_for_training
     )
+    genn.ps = genn.model.ps
 
     # Update stored data, in the package's own layout, derived from the very
     # matrices just trained on so the two cannot drift apart.

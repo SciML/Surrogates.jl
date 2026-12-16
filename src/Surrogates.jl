@@ -225,7 +225,7 @@ Create a named-tuple configuration for a [`NeuralSurrogate`](@ref).
 
 # Keywords
 
-  - `model`: Flux model used by the neural surrogate.
+  - `model`: Lux model used by the neural surrogate.
   - `loss`: training loss.
   - `opt`: optimizer state or optimizer object accepted by the extension.
   - `n_epochs`: number of training epochs.
@@ -248,7 +248,7 @@ Create a named-tuple configuration for a [`GENNSurrogate`](@ref).
 
 # Keywords
 
-  - `model`: Flux model used by the gradient-enhanced neural surrogate.
+  - `model`: Lux model used by the gradient-enhanced neural surrogate.
   - `opt`: optimizer state or optimizer object accepted by the extension.
   - `n_epochs`: number of training epochs.
   - `gamma`: weight applied to derivative information during training.
