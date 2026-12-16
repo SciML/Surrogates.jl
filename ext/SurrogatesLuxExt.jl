@@ -25,14 +25,12 @@ end
 
 # The network with freshly initialized parameters, bundled into a callable.
 #
-# Parameters take the element type of the training data. `Lux.setup` returns
-# `Float32`, which would silently round `Float64` samples and responses.
+# `Lux.setup` returns `Float32` parameters, which would silently round `Float64`
+# samples and responses, so data beyond single precision gets `Float64` ones.
 function _initialize(model, ::Type{T}) where {T}
     ps, st = Lux.setup(default_rng(), model)
-    to_data_precision(a) = a isa AbstractArray{<:AbstractFloat} ? T.(a) : a
-    return StatefulLuxLayer(
-        model, Lux.recursive_map(to_data_precision, ps), Lux.recursive_map(to_data_precision, st)
-    )
+    convert_precision = T <: Union{Float16, Float32} ? identity : Lux.f64
+    return StatefulLuxLayer(model, convert_precision(ps), convert_precision(st))
 end
 
 # Run `n_epochs` full-batch steps on `loss(network)` and return the trained network,
@@ -66,7 +64,8 @@ end
 # Keyword Arguments
 
   - `model`: Lux model. Its parameters are initialized from the global random
-    number generator, in the precision of the training data.
+    number generator, as `Float32` for single-precision training data and `Float64`
+    otherwise.
   - `loss`: function of `(predictions, responses)` to minimize
   - `opt`: Optimiser defined using Optimisers.jl
   - `n_epochs`: number of epochs for training
@@ -387,8 +386,8 @@ Gradient-Enhanced Neural Network (GENN) surrogate model.
 # Keyword Arguments
 
   - `model`: Lux model (default: 2 hidden layers with 12 neurons each). Its
-    parameters are initialized from the global random number generator, in the
-    precision of the training data.
+    parameters are initialized from the global random number generator, as
+    `Float32` for single-precision training data and `Float64` otherwise.
   - `opt`: Optimiser defined using Optimisers.jl (default: Adam with learning rate 0.05)
   - `n_epochs`: Number of epochs for training (default: 1000)
   - `gamma`: Gradient-enhancement coefficient (default: 1.0). Higher values weight gradient errors more.
