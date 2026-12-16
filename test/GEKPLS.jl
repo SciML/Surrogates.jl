@@ -495,13 +495,11 @@ end
     end
 
     @testset "update! refits after one new observation" begin
-        Random.seed!(627)
-        g = GEKPLS(
-            x, y, grads, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01]; optimize_theta = true
-        )
-        frozen = GEKPLS(
-            x, y, grads, 2, 1.0e-4, lb, ub, 2, copy(g.theta); optimize_theta = false
-        )
+        # A refit that starts at a fitted optimum may have nothing left to gain, and
+        # whether it does depends on the BLAS kernel. Start from the unfitted scales.
+        g = GEKPLS(x, y, grads, 2, 1.0e-4, lb, ub, 2, [0.01, 0.01])
+        frozen = deepcopy(g)
+        g.optimize_theta = true
         point = sample(10, lb, ub, GoldenSample())[5]
         response = welded_beam(point)
         grad = gradient(welded_beam, point)[1]
