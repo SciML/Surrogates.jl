@@ -121,12 +121,11 @@ Basic example of fitting a neural network on a simple function of two variables.
 
 ```@example nns
 using Surrogates
-using Flux
+using Lux, Optimisers
 using Statistics
 
 f = x -> x[1]^2 + x[2]^2
-# Flux models are in single precision by default.
-# Thus, single precision will also be used here for our training samples.
+# The network is trained in the precision of the samples, here single precision.
 bounds = Float32[-1.0, -1.0], Float32[1.0, 1.0]
 
 x_train = sample(500, bounds..., SobolSample())
@@ -137,7 +136,7 @@ model = Chain(Dense(2, 20, relu), Dense(20, 1))
 
 # Training of the neural network
 learning_rate = 0.1
-optimizer = Descent(learning_rate)  # Simple gradient descent. See Flux documentation for other options.
+optimizer = Descent(learning_rate)  # Simple gradient descent. See the Optimisers.jl documentation for other options.
 n_epochs = 50
 sgt = NeuralSurrogate(x_train, y_train, bounds..., model = model,
     opt = optimizer, n_epochs = n_epochs)

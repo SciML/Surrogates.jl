@@ -127,9 +127,9 @@ using SafeTestsets, Test
     end
 end
 
-@safetestset "SurrogatesFlux" begin
+@safetestset "SurrogatesLux" begin
     using Surrogates
-    using Flux
+    using Lux
     using LinearAlgebra
     using Optimisers
     using Random
@@ -143,21 +143,35 @@ end
         y = obj_1D.(x)
         my_model = Chain(Dense(1, 1))
         my_neural_kwargs = NeuralSurrogate(x, y, a, b, model = my_model)
-        @test all(
-            p === q for
-                (p, q) in zip(
-                    my_neural_kwargs.ps,
-                    Optimisers.trainables(my_neural_kwargs.model)
-                )
-        )
+        @test my_neural_kwargs.ps === my_neural_kwargs.model.ps
         my_neural = NeuralSurrogate(x, y, a, b)
         update!(my_neural, [8.5], [20.0])
         update!(my_neural, [3.2, 3.5], [7.4, 8.0])
-        @test all(
-            p === q for
-                (p, q) in zip(my_neural.ps, Optimisers.trainables(my_neural.model))
-        )
+        @test my_neural.ps === my_neural.model.ps
         val = my_neural(5.0)
+    end
+
+    @testset "parameters take the precision of the data" begin
+        for T in (Float32, Float64)
+            x = T.(range(0, 10, length = 10))
+            s = NeuralSurrogate(x, 2 .* x .+ 3, T(0), T(10))
+            @test eltype(s.ps.layer_1.weight) === T
+            @test s(T(5)) isa T
+        end
+    end
+
+    @testset "layers with state" begin
+        Random.seed!(5)
+        x = sample(20, 0.0, 10.0, SobolSample())
+        model = Chain(Dense(1, 6, tanh), BatchNorm(6), Dropout(0.5), Dense(6, 1))
+        s = NeuralSurrogate(x, 2 .* x .+ 3, 0.0, 10.0; model)
+        # Training advances the running statistics, and prediction uses them
+        # with dropout off, so repeated calls agree.
+        @test s.model.st.layer_2.running_mean != zeros(6)
+        @test s(5.0) == s(5.0)
+        running_mean = copy(s.model.st.layer_2.running_mean)
+        update!(s, [2.5, 7.5], [8.0, 18.0])
+        @test s.model.st.layer_2.running_mean != running_mean
     end
 
     @testset "GENN works with the optimizers" begin
@@ -240,7 +254,7 @@ end
 
     @testset "prediction shape and optimizer compatibility" begin
         # The call must return a scalar for a single-output model, not the
-        # `k x 1` matrix Flux hands back, since every optimizer compares
+        # `k x 1` matrix Lux hands back, since every optimizer compares
         # responses with `<`. A chain ending in `first` already does; both
         # forms are covered below.
         lb, ub = 1.0, 10.0
@@ -283,8 +297,8 @@ end
             @test nd((3.4, 1.4)) isa Number
         end
 
-        @testset "$(name)" for (name, alg) in (
-                ("SRBF", SRBF()), ("DYCORS", DYCORS()), ("SOP", SOP(2)),
+        @testset "$(name)" for (name, alg, per_iteration) in (
+                ("SRBF", SRBF(), 1), ("DYCORS", DYCORS(), 1), ("SOP", SOP(2), 2),
             )
             surr = single()
             n_before = length(surr.x)
@@ -301,7 +315,8 @@ end
             # Growth is bounded above but not below. `SOP` adds a sample only on
             # a successful candidate — its failure branch increments the failure
             # count and adds nothing — so a short run may legitimately add none.
-            @test n_before <= length(surr.x) <= n_before + 5
+            # `SOP(p)` proposes `p` candidates per iteration, the others one.
+            @test n_before <= length(surr.x) <= n_before + 5 * per_iteration
             @test length(surr.x) == length(surr.y)
         end
 
@@ -324,7 +339,7 @@ end
     @testset "sample storage and update!" begin
         # `NeuralSurrogate` stores the package's own layout — a vector of
         # points and a vector of responses — and converts to matrices only at
-        # the Flux boundary. The optimizers read `length(surr.x)` as the sample
+        # the Lux boundary. The optimizers read `length(surr.x)` as the sample
         # count and `surr.x[i]` as a point; these pin that contract.
         lb, ub = 1.0, 10.0
         g = x -> [x, sin(x)]
@@ -403,9 +418,9 @@ end
         obj_ND_neural(x) = x[1] * x[2]
         y = obj_ND_neural.(x)
         my_model = Chain(Dense(2, 1))
-        my_opt = Descent(0.01)
+        my_opt = Optimisers.Descent(0.01)
         my_neural = NeuralSurrogate(
-            x, y, lb, ub, model = my_model, loss = Flux.mse,
+            x, y, lb, ub, model = my_model, loss = MSELoss(),
             opt = my_opt, n_epochs = 1
         )
         my_neural_kwargs = NeuralSurrogate(x, y, lb, ub, model = my_model)
@@ -421,9 +436,9 @@ end
         x = sample(5, lb, ub, SobolSample())
         y = f.(x)
         my_model = Chain(Dense(1, 2))
-        my_opt = Descent(0.01)
+        my_opt = Optimisers.Descent(0.01)
         surrogate = NeuralSurrogate(
-            x, y, lb, ub, model = my_model, loss = Flux.mse,
+            x, y, lb, ub, model = my_model, loss = MSELoss(),
             opt = my_opt, n_epochs = 1
         )
 
@@ -433,9 +448,9 @@ end
         x = sample(20, lb, ub, SobolSample())
         y = f.(x)
         my_model = Chain(Dense(2, 2))
-        my_opt = Descent(0.01)
+        my_opt = Optimisers.Descent(0.01)
         surrogate = NeuralSurrogate(
-            x, y, lb, ub, model = my_model, loss = Flux.mse,
+            x, y, lb, ub, model = my_model, loss = MSELoss(),
             opt = my_opt, n_epochs = 1
         )
         surrogate([1.0, 2.0])
@@ -465,8 +480,8 @@ end
         objective_function_ND = z -> 3 * norm(z) + 1
         y = objective_function_ND.(x)
         model = Chain(Dense(2, 1), first)
-        opt = Descent(0.01)
-        my_neural_ND_neural = NeuralSurrogate(x, y, lb, ub, model = model, loss = Flux.mse)
+        opt = Optimisers.Descent(0.01)
+        my_neural_ND_neural = NeuralSurrogate(x, y, lb, ub, model = model, loss = MSELoss())
         surrogate_optimize!(
             objective_function_ND, SRBF(), lb, ub, my_neural_ND_neural,
             SobolSample(), maxiters = 15
@@ -483,9 +498,9 @@ end
     #NN
     @testset "NN" begin
         my_model = Chain(Dense(1, 1), first)
-        my_opt = Descent(0.01)
+        my_opt = Optimisers.Descent(0.01)
         my_neural = NeuralSurrogate(
-            x, y, lb, ub, model = my_model, loss = Flux.mse,
+            x, y, lb, ub, model = my_model, loss = MSELoss(),
             opt = my_opt, n_epochs = 1
         )
         g = x -> my_neural'(x)
@@ -502,9 +517,9 @@ end
     #NN
     @testset "NN ND" begin
         my_model = Chain(Dense(2, 1), first)
-        my_opt = Descent(0.01)
+        my_opt = Optimisers.Descent(0.01)
         my_neural = NeuralSurrogate(
-            x, y, lb, ub, model = my_model, loss = Flux.mse,
+            x, y, lb, ub, model = my_model, loss = MSELoss(),
             opt = my_opt, n_epochs = 1
         )
         # A bare `Zygote.gradient(my_neural, x)` with the result discarded used
@@ -533,8 +548,8 @@ end
 
 @safetestset "GENNSurrogate" begin
     using Surrogates
-    using Flux
-    using Flux.Optimisers
+    using Lux
+    using Optimisers
     using LinearAlgebra
     using Random
     Random.seed!(42)
@@ -544,7 +559,7 @@ end
             Dense(1, 12, relu),
             Dense(12, 12, relu),
             Dense(12, 1)
-        ) |> Flux.f64
+        )
         lb = 0.0
         ub = 10.0
         f = x -> x^2
@@ -581,7 +596,7 @@ end
             Dense(2, 12, relu),
             Dense(12, 12, relu),
             Dense(12, 1)
-        ) |> Flux.f64
+        )
         lb = [0.0, 0.0]
         ub = [5.0, 5.0]
         f = x -> x[1] * x[2]
@@ -605,7 +620,7 @@ end
             Dense(2, 12, relu),
             Dense(12, 12, relu),
             Dense(12, 2)
-        ) |> Flux.f64
+        )
         lb = [0.0, 0.0]
         ub = [1.0, 1.0]
         f = x -> [x[1] + 2x[2], 3x[1] - x[2]]
@@ -666,7 +681,7 @@ end
         x = sample(10, lb, ub, SobolSample())
         y = f.(x)
         dydx = reshape(df.(x), :, 1)
-        model = Chain(Dense(1, 8, relu), Dense(8, 1)) |> Flux.f64
+        model = Chain(Dense(1, 8, relu), Dense(8, 1))
         opt = Optimisers.Adam(0.01)
         genn = GENNSurrogate(x, y, lb, ub, dydx, model = model, opt = opt, n_epochs = 50)
         val = genn(5.0)
@@ -681,7 +696,7 @@ end
         x = sample(10, lb, ub, SobolSample())
         y = f.(x)
         dydx = reshape(df.(x), :, 1)
-        model = Chain(Dense(1, 1)) |> Flux.f64
+        model = Chain(Dense(1, 1))
         genn = GENNSurrogate(x, y, lb, ub, dydx, model = model, is_normalize = true, n_epochs = 50)
         val = genn(5.0)
         @test val isa Number
@@ -695,7 +710,7 @@ end
         x = sample(10, lb, ub, SobolSample())
         y = f.(x)
         dydx = reshape(df.(x), :, 1)
-        model = Chain(Dense(1, 1)) |> Flux.f64
+        model = Chain(Dense(1, 1))
         genn_low_gamma = GENNSurrogate(x, y, lb, ub, dydx, model = model, gamma = 0.1, n_epochs = 100)
         genn_high_gamma = GENNSurrogate(x, y, lb, ub, dydx, model = model, gamma = 10.0, n_epochs = 100)
         val_low = genn_low_gamma(5.0)
@@ -716,7 +731,7 @@ end
             Dense(1, 12, relu),
             Dense(12, 12, relu),
             Dense(12, 1)
-        ) |> Flux.f64
+        )
         genn = GENNSurrogate(x, y, lb, ub, dydx, model = model, is_normalize = true, n_epochs = 100)
         val = genn(5.0)
         @test val isa Number
@@ -742,7 +757,7 @@ end
             Dense(2, 12, relu),
             Dense(12, 12, relu),
             Dense(12, 2)
-        ) |> Flux.f64
+        )
         genn = GENNSurrogate(x, y, lb, ub, dydx, model = model, n_epochs = 200, lambda = 0.0)
         x_new = [[1.0, 1.0], [0.5, 0.5]]
         y_new = hcat(f.(x_new)...)
@@ -752,7 +767,7 @@ end
         update!(genn, x_new, y_new, dydx_new = dydx_new)
         val = genn([0.5, 0.25])
         # Same shape contract as every other multi-output surrogate: a vector,
-        # not the raw `k x 1` matrix Flux returns. A matrix response cannot be
+        # not the raw `k x 1` matrix Lux returns. A matrix response cannot be
         # compared with `<`, which is what the optimizers do.
         @test val isa AbstractVector
         @test length(val) == 2
@@ -992,7 +1007,7 @@ end
     SEED = 42
     Random.seed!(StableRNG(SEED), SEED)
     @safetestset "1D" begin
-        using Surrogates, GaussianMixtures, Flux, PolyChaos, XGBoost
+        using Surrogates, GaussianMixtures, Lux, PolyChaos, XGBoost
 
         function discont_1D(x)
             if x < 0.0
@@ -1043,7 +1058,7 @@ end
     end
 
     @safetestset "ND" begin
-        using Surrogates, GaussianMixtures, Flux, PolyChaos, XGBoost
+        using Surrogates, GaussianMixtures, Lux, PolyChaos, XGBoost
 
         # helper to test accuracy of predictors
         function rmse(a, b)
@@ -1094,7 +1109,7 @@ end
     end
 
     @safetestset "Miscellaneous" begin
-        using Surrogates, GaussianMixtures, Flux, PolyChaos, XGBoost
+        using Surrogates, GaussianMixtures, Lux, Optimisers, PolyChaos, XGBoost
 
         # multidimensional input function
         function discont_NDIM(x)
@@ -1111,7 +1126,7 @@ end
         y = discont_NDIM.(x)
         x_test = sample(10, lb, ub, GoldenSample())
 
-        # test if MOE handles 3 experts including SurrogatesFlux
+        # test if MOE handles 3 experts including SurrogatesLux
         expert_types = [
             RadialBasisStructure(
                 radial_function = linearRadial(), scale_factor = 1.0,
@@ -1123,10 +1138,10 @@ end
         moe_nd_3_experts = MOE(x, y, expert_types, ndim = 2, n_clusters = 3)
         moe_pred_vals = moe_nd_3_experts.(x_test)
 
-        # test if MOE handles SurrogatesFlux
+        # test if MOE handles SurrogatesLux
         model = Chain(Dense(2, 1), first)
-        loss = Flux.mse
-        opt = Descent(0.01)
+        loss = MSELoss()
+        opt = Optimisers.Descent(0.01)
         n_epochs = 1
         expert_types = [
             NeuralStructure(model = model, loss = loss, opt = opt, n_epochs = n_epochs),
@@ -1137,7 +1152,7 @@ end
     end
 
     @safetestset "Add Point 1D" begin
-        using Surrogates, GaussianMixtures, Flux, PolyChaos, XGBoost
+        using Surrogates, GaussianMixtures, Lux, PolyChaos, XGBoost
 
         function discont_1D(x)
             if x < 0.0
@@ -1166,7 +1181,7 @@ end
     end
 
     @safetestset "Add Point ND" begin
-        using Surrogates, GaussianMixtures, Flux, PolyChaos, XGBoost
+        using Surrogates, GaussianMixtures, Lux, PolyChaos, XGBoost
 
         # multidimensional input function
         function discont_NDIM(x)
@@ -1259,7 +1274,7 @@ end
     using Surrogates
     using SurrogatesBase
     using Random
-    using Flux
+    using Lux
     using AbstractGPs
     using PolyChaos
     using XGBoost
@@ -1348,7 +1363,7 @@ end
 @safetestset "extension surrogates reject bad input" begin
     using Surrogates
     using Surrogates: sample, SobolSample, update!
-    using Flux, Optimisers, LIBSVM, PolyChaos, AbstractGPs
+    using Lux, Optimisers, LIBSVM, PolyChaos, AbstractGPs
     import XGBoost
     using Test
 
@@ -1456,7 +1471,7 @@ end
 @safetestset "extension update! accepts a point in either representation" begin
     using Surrogates
     using Surrogates: sample, SobolSample, update!
-    using Flux, Optimisers, LIBSVM, PolyChaos, AbstractGPs, GaussianMixtures
+    using Lux, Optimisers, LIBSVM, PolyChaos, AbstractGPs, GaussianMixtures
     import XGBoost
     using Test
 
@@ -1524,10 +1539,10 @@ end
     end
 end
 
-@safetestset "the Flux surrogates infer their return type" begin
+@safetestset "the Lux surrogates infer their return type" begin
     using Surrogates
     using Surrogates: sample, SobolSample
-    using Flux, Optimisers
+    using Lux, Optimisers
     using Test
 
     # The call branched on `size(out, 1)` at runtime, so it inferred

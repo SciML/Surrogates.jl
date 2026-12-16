@@ -57,9 +57,9 @@ function logpdf_surrogate end
 """
     NeuralSurrogate(x, y, lb, ub; model, loss, opt, n_epochs)
 
-Neural-network surrogate backed by Flux.jl.
+Neural-network surrogate backed by Lux.jl.
 
-This type is available when the `Flux` extension is loaded. The fitted
+This type is available when `Lux` and `Optimisers` are loaded. The fitted
 surrogate is callable as `surrogate(x_new)` and supports `update!` by retraining
 with appended observations.
 
@@ -67,11 +67,10 @@ with appended observations.
 
   - `x`: training inputs.
   - `y`: training responses.
-  - `model`: Flux model.
+  - `model`: trained network, a callable `Lux.StatefulLuxLayer`.
   - `loss`: training loss.
   - `opt`: optimizer state or optimizer object.
-  - `ps`: vector of trainable model parameter arrays returned by
-    `Optimisers.trainables(model)`.
+  - `ps`: trained parameters, as laid out by `Lux.setup`.
   - `n_epochs`: number of training epochs.
   - `lb`: lower bound of the input domain.
   - `ub`: upper bound of the input domain.
@@ -85,7 +84,7 @@ with appended observations.
 
 # Keywords
 
-  - `model`: Flux model used for prediction.
+  - `model`: Lux model used for prediction.
   - `loss`: loss function used during training.
   - `opt`: optimizer used during training.
   - `n_epochs`: number of training epochs.
@@ -280,9 +279,9 @@ end
     GENNSurrogate(x, y, lb, ub, dydx; model, opt, n_epochs, gamma, lambda,
         is_normalize = false)
 
-Gradient-enhanced neural-network surrogate backed by Flux.jl.
+Gradient-enhanced neural-network surrogate backed by Lux.jl.
 
-This type is available when the `Flux` extension is loaded. It trains on both
+This type is available when `Lux` and `Optimisers` are loaded. It trains on both
 function observations and derivative observations. The fitted surrogate is
 callable as `surrogate(x_new)`, supports [`predict_derivative`](@ref), and can
 be updated with new samples.
@@ -293,10 +292,9 @@ be updated with new samples.
   - `y`: training responses.
   - `dydx`: derivative observations stored as
     `(n_outputs, n_inputs, n_samples)`.
-  - `model`: Flux model.
+  - `model`: trained network, a callable `Lux.StatefulLuxLayer`.
   - `opt`: optimizer state or optimizer object.
-  - `ps`: vector of trainable model parameter arrays returned by
-    `Optimisers.trainables(model)`.
+  - `ps`: trained parameters, as laid out by `Lux.setup`.
   - `n_epochs`: number of training epochs.
   - `lb`: lower bound of the input domain.
   - `ub`: upper bound of the input domain.
@@ -317,7 +315,7 @@ be updated with new samples.
 
 # Keywords
 
-  - `model`: Flux model used for prediction.
+  - `model`: Lux model used for prediction.
   - `opt`: optimizer used during training.
   - `n_epochs`: number of training epochs.
   - `gamma`: derivative-loss weight.

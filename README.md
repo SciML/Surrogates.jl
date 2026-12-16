@@ -78,8 +78,8 @@ constructor only exists once the extension loads.
 | Model                            | Constructor                              | Install and `using`              |
 | :------------------------------- | :--------------------------------------- | :------------------------------- |
 | Gaussian process                 | `AbstractGPSurrogate(x, y)`              | `AbstractGPs`, `KernelFunctions` |
-| Neural network                   | `NeuralSurrogate(x, y, lb, ub)`          | `Flux`, `NNlib`, `Optimisers`    |
-| Gradient enhanced neural network | `GENNSurrogate(x, y, lb, ub, dydx)`      | `Flux`, `NNlib`, `Optimisers`    |
+| Neural network                   | `NeuralSurrogate(x, y, lb, ub)`          | `Lux`, `Optimisers`              |
+| Gradient enhanced neural network | `GENNSurrogate(x, y, lb, ub, dydx)`      | `Lux`, `Optimisers`              |
 | Mixture of experts               | `MOE(x, y, expert_types)`                | `GaussianMixtures`               |
 | Polynomial chaos                 | `PolynomialChaosSurrogate(x, y, lb, ub)` | `PolyChaos`                      |
 | Support vector machine           | `SVMSurrogate(x, y, lb, ub)`             | `LIBSVM`, `ScikitLearnBase`      |
@@ -88,8 +88,8 @@ constructor only exists once the extension loads.
 So a neural surrogate is:
 
 ```julia
-using Pkg; Pkg.add(["Flux", "NNlib", "Optimisers"])
-using Surrogates, Flux, NNlib, Optimisers
+using Pkg; Pkg.add(["Lux", "Optimisers"])
+using Surrogates, Lux, Optimisers
 
 s = NeuralSurrogate(x, y, lb, ub)
 ```

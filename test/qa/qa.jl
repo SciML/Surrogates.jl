@@ -3,11 +3,11 @@ using JET
 
 # ExplicitImports can only see an extension module once its trigger package is
 # loaded, so load every weakdep here to bring the extensions under QA.
-using AbstractGPs, Flux, GaussianMixtures, LIBSVM, Optimisers, PolyChaos, XGBoost
+using AbstractGPs, GaussianMixtures, LIBSVM, Lux, Optimisers, PolyChaos, XGBoost
 
 const SURROGATE_EXTENSIONS = (
     :SurrogatesAbstractGPsExt,
-    :SurrogatesFluxExt,
+    :SurrogatesLuxExt,
     :SurrogatesMOEExt,
     :SurrogatesPolyChaosExt,
     :SurrogatesSVMExt,
@@ -25,7 +25,7 @@ end
 run_qa(
     Surrogates;
     aqua_kwargs = (;
-        # QA loads Flux/XGBoost/JET/etc.; Aqua's subprocess precompile flakes on CI
+        # QA loads Lux/XGBoost/JET/etc.; Aqua's subprocess precompile flakes on CI
         # ("done.log was not created, but precompilation exited"), not a real task leak.
         persistent_tasks = false,
     ),

@@ -4,7 +4,7 @@ using Zygote
 using ForwardDiff
 using Test
 using GaussianMixtures
-using Flux
+using Lux
 using AbstractGPs
 using PolyChaos
 using LIBSVM

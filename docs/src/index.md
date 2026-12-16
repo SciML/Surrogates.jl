@@ -26,8 +26,8 @@ The available surrogates are:
   - KPLS and KPLSK
   - Variable Fidelity
   - Custom Kriging (via AbstractGPs)
-  - Neural Network (via Flux)
-  - Gradient Enhanced Neural Network (via Flux)
+  - Neural Network (via Lux)
+  - Gradient Enhanced Neural Network (via Lux)
   - Support Vector Machine (via LIBSVM)
   - Gradient Boosted Trees (via XGBoost)
   - Polynomial Chaos (via PolyChaos)
@@ -66,7 +66,7 @@ y = f.(x)
 Currently, the following are implemented as multi-output surrogates:
 
   - Radial Basis
-  - Neural Network (via Flux)
+  - Neural Network (via Lux)
   - Second Order Polynomial
   - Inverse Distance
   - Lobachevsky
@@ -76,7 +76,7 @@ Currently, the following are implemented as multi-output surrogates:
 
 The surrogates implemented here are all automatically differentiable via Zygote. Because
 of this property, surrogates are useful models for processes which aren't explicitly
-differentiable, and can be used as layers in, for instance, Flux models.
+differentiable, and can be used as layers in, for instance, Lux models.
 
 ## Installation
 
