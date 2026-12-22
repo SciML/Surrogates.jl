@@ -1406,10 +1406,10 @@ weakdeps = ["Adapt", "ForwardDiff", "KernelAbstractions", "OrdinaryDiffEqCore"]
 
 [[deps.KernelAbstractions]]
 deps = ["Adapt", "Atomix", "GPUCompiler", "GPUToolbox", "KernelInterface", "LLVM", "MacroTools", "PrecompileTools", "Printf", "Random", "Random123", "RandomNumbers", "SPIRVIntrinsics", "SPIRV_LLVM_Backend_jll", "SPIRV_Tools_jll", "StaticArraysCore", "ThreadTeams", "UnsafeAtomics", "pocl_standalone_jll"]
-git-tree-sha1 = "737d16154be7fc32fa7209b574a3a96cd075e3e5"
+git-tree-sha1 = "67b0e7ebf42ac05422d95773a563ac880f1b3743"
 registries = "General"
 uuid = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
-version = "0.10.9"
+version = "0.10.10"
 
     [deps.KernelAbstractions.extensions]
     AMDGPUExt = "AMDGPU"
@@ -1449,10 +1449,10 @@ version = "0.11.2"
     ZygoteRules = "700de1a5-db45-46bc-99cf-38207098b444"
 
 [[deps.KernelInterface]]
-git-tree-sha1 = "186547df6de1058ff20eef84c9aeb41368a18d6e"
+git-tree-sha1 = "7db88b19789c9fab6b4e3c7c58ef913012ffd8cf"
 registries = "General"
 uuid = "4ee993da-d684-4d17-a7dd-4e58e78d92bf"
-version = "0.4.7"
+version = "0.5.0"
 
 [[deps.Krylov]]
 deps = ["LinearAlgebra", "Printf", "SparseArrays"]
@@ -1477,10 +1477,10 @@ version = "4.3.1"
 
 [[deps.LHLFactorization]]
 deps = ["LinearAlgebra", "PrecompileTools"]
-git-tree-sha1 = "85652baf15286df249dc67a6d6ae4cc2f29321af"
+git-tree-sha1 = "ac10db42fdaa120909b31694e79267eb1268a295"
 registries = "General"
 uuid = "2faa5264-e118-4071-8864-e10559f68c7c"
-version = "2.4.0"
+version = "2.5.0"
 weakdeps = ["Polyester", "PureKLU", "SparseArrays"]
 
     [deps.LHLFactorization.extensions]
