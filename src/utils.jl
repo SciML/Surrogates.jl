@@ -125,19 +125,6 @@ function _single_query_point(name, val)
 end
 
 """
-    _matrix_rank(A)
-
-Rank of `A`, or `nothing` when it cannot be computed.
-
-`rank` needs an SVD, which is only available for BLAS element types. Callers use
-this to give a clear error on a rank-deficient design; for generic element types
-the check is skipped and the deficiency surfaces as a singular factorization
-instead.
-"""
-_matrix_rank(A::AbstractMatrix{<:Union{Float32, Float64}}) = rank(A)
-_matrix_rank(A) = nothing
-
-"""
     _multistart_optimize(f, u0, lo, hi; n_start = 10, multistart = true) -> (u, value)
 
 Minimize `f(u, _)` over the box `[lo, hi]` with Nelder-Mead, from `u0` and, when
