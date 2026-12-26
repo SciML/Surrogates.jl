@@ -357,6 +357,7 @@ _scalar_point(p) = only(p)
 function _update_with_sample!(
         surr::AbstractSurrogate, obj, new_x, new_y, needs_gradient::Bool
     )
+    @nospecialize obj
     if needs_gradient
         # `Zygote.gradient` returns one entry per argument of `obj`, and `obj`
         # takes a single point, so the gradient itself is that lone entry. Passing
@@ -582,6 +583,7 @@ function surrogate_optimize!(
         sample_type::SamplingAlgorithm; maxiters = 100,
         num_new_samples = 100, needs_gradient = false
     )
+    @nospecialize obj
     scale = 0.2
     success = 0
     failure = 0
@@ -916,6 +918,7 @@ function surrogate_optimize!(
         sample_type::SamplingAlgorithm; maxiters = 100,
         num_new_samples = 100, needs_gradient = false
     )
+    @nospecialize obj
     _require_std_error(krig, "EI")
     dtol = _candidate_tolerance(lb, ub)
     for _ in 1:maxiters
