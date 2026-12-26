@@ -204,63 +204,6 @@ function _construct_rbf_interp_matrix(x, phi, scale_factor, sparse)
 end
 
 using Zygote: Buffer
-using ChainRulesCore: @non_differentiable
-
-function _make_combination(n, d, ix)
-    exponents_combinations = [
-        e
-            for e
-            in
-            collect(
-                Iterators.product(
-                    Iterators.repeated(
-                        0:n,
-                        d
-                    )...
-                )
-            )[:]
-            if sum(e) <= n
-    ]
-
-    return exponents_combinations[ix + 1]
-end
-# TODO: Is this correct? Do we ever want to differentiate w.r.t n, d, or ix?
-# By using @non_differentiable we force the gradient to be 1 for n, d, ix
-@non_differentiable _make_combination(n, d, ix)
-
-"""
-    multivar_poly_basis(x, ix, d, n)
-
-Evaluates in `x` the `ix`-th element of the multivariate polynomial basis of maximum
-degree `n` and `d` dimensions.
-
-Time complexity: `(n+1)^d.`
-
-# Example
-
-For n=2, d=2 the multivariate polynomial basis is
-
-```
-1,
-x,y
-x^2,y^2,xy
-```
-
-Therefore the 3rd (ix=3) element is `y` .
-Therefore when x=(13,43) and ix=3 this function will return 43.
-"""
-function multivar_poly_basis(x, ix, d, n)
-    if n == 0
-        return one(eltype(x))
-    else
-        prod(
-            a^d
-                for (a, d)
-                in zip(x, _make_combination(n, d, ix))
-        )
-    end
-end
-
 """
 Calculates current estimate of value 'val' with respect to the RadialBasis object.
 """

@@ -4,7 +4,6 @@ version = "9.0.2"
 authors = ["SciML"]
 
 [deps]
-ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
 CommonSolve = "38540f10-b2f7-11e9-35d8-d573e4eb0ff2"
 Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
 ExtendableSparse = "95c220a8-a1cf-11e9-0c77-dbfce5f500b3"
@@ -43,7 +42,6 @@ SurrogatesXGBoostExt = "XGBoost"
 [compat]
 AbstractGPs = "0.5.24"
 Aqua = "0.8"
-ChainRulesCore = "1.26"
 CommonSolve = "0.2.7"
 Cubature = "1.5.1"
 Distributions = "0.25.126"
