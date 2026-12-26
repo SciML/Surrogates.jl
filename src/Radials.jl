@@ -1,6 +1,3 @@
-_copy(t::Tuple) = t
-_copy(t) = copy(t)
-
 """
     RadialBasis(x, y, lb, ub; rad = linearRadial(), scale_factor = 0.5,
                 sparse = false, regularization = 0.0)
@@ -182,7 +179,7 @@ function _calc_coeffs(x, y, phi, scale_factor, sparse, regularization)
     # Guarded: `D += r * I` copies the whole matrix, and the default is zero.
     iszero(regularization) || (D += regularization * I)
     # One coefficient row per output; a scalar response gives a 1 x n row.
-    return _copy(transpose(D \ _construct_y_matrix(y, first(y))))
+    return copy(transpose(D \ _construct_y_matrix(y, first(y))))
 end
 
 # Broadcasting reads a scalar and a multidimensional sample the same way, so one
@@ -352,10 +349,6 @@ end
     end
     return sqrt(tmp)
 end
-
-_scaled_chebyshev(x, k, lb, ub) = cos(k * acos(-1 + 2 * (x - lb) / (ub - lb)))
-_center_bounds(x::Tuple, lb, ub) = ntuple(i -> (ub[i] - lb[i]) / 2, length(x))
-_center_bounds(x, lb, ub) = (ub .- lb) ./ 2
 
 """
     update!(rad::RadialBasis,new_x,new_y)
