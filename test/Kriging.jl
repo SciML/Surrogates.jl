@@ -429,3 +429,35 @@ end
     # it keeps the default rather than wandering off it.
     @test isfinite(Kriging([1.0], [2.0], 0.0, 2.0).theta)
 end
+
+@testset "allocation-free prediction and Cholesky-factor BLUP std error" begin
+    x1 = [0.2, 1.1, 2.5, 3.8]
+    y1 = sin.(x1)
+    for p in (2.0, 1.5)
+        k1 = Kriging(x1, y1, 0.0, 4.0; p = p, theta = 0.4)
+        q1 = 1.7
+        r1 = Surrogates._kriging_r(k1, q1)
+        @test k1(q1) ≈ k1.mu + dot(r1, k1.b)
+        @test (@allocated k1(q1)) == 0
+        f1 = ones(length(x1))
+        F1 = k1.R_fact
+        Rinv_r1 = F1 \ r1
+        ref_se1 = sqrt(max(k1.sigma * (1 - dot(r1, Rinv_r1) + (1 - dot(f1, Rinv_r1))^2 / dot(f1, F1 \ f1)), 0.0))
+        @test std_error_at_point(k1, q1) ≈ ref_se1
+    end
+
+    x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+    y2 = [sin(pt[1]) + cos(pt[2]) for pt in x2]
+    for p in ([2.0, 2.0], [1.5, 1.8])
+        k2 = Kriging(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = p, theta = [0.3, 0.7])
+        q2 = (1.5, 1.0)
+        r2 = Surrogates._kriging_r(k2, q2)
+        @test k2(q2) ≈ k2.mu + dot(r2, k2.b)
+        @test (@allocated k2(q2)) == 0
+        f2 = ones(length(x2))
+        F2 = k2.R_fact
+        Rinv_r2 = F2 \ r2
+        ref_se2 = sqrt(max(k2.sigma * (1 - dot(r2, Rinv_r2) + (1 - dot(f2, Rinv_r2))^2 / dot(f2, F2 \ f2)), 0.0))
+        @test std_error_at_point(k2, q2) ≈ ref_se2
+    end
+end

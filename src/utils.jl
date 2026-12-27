@@ -244,10 +244,12 @@ value is round-off and clamps to zero. Reflecting it with `abs` would turn an
 ill-conditioned solve into a plausible-looking error bar.
 """
 function _blup_std_error(sigma, r, f, F)
-    Rinv_r = F \ r
-    a = dot(r, Rinv_r)
-    c = dot(f, Rinv_r)
-    b = dot(f, F \ f)
+    L = F.L
+    u = L \ r
+    v = L \ f
+    a = dot(u, u)
+    c = dot(v, u)
+    b = dot(v, v)
     mean_squared_error = sigma * (1 - a + (1 - c)^2 / b)
     return sqrt(max(mean_squared_error, zero(mean_squared_error)))
 end

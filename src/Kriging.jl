@@ -106,10 +106,62 @@ end
 function _kriging_r(k::Kriging, val)
     x, theta, p = k.x, k.theta, k.p
     d = length(x[1])
+    if d == 1
+        v1 = val[1]
+        th1 = theta[1]
+        p1 = p[1]
+        if p1 == 2
+            return [exp(-th1 * (v1 - x[i][1])^2) for i in eachindex(x)]
+        end
+        return [exp(-th1 * abs(v1 - x[i][1])^p1) for i in eachindex(x)]
+    end
     return [
-        exp(-sum(theta[l] * abs(val[l] - x[i][l])^p[l] for l in 1:d))
+        exp(
+                -sum(
+                    begin
+                            dx = val[l] - x[i][l]
+                            pl = p[l]
+                            theta[l] * (pl == 2 ? dx * dx : abs(dx)^pl)
+                        end for l in 1:d
+                )
+            )
             for i in eachindex(x)
     ]
+end
+
+# Evaluate `k.mu + dot(r(val), k.b)` without allocating the correlation vector.
+function _kriging_predict(k::Kriging, val)
+    x, b, theta, p = k.x, k.b, k.theta, k.p
+    d = length(x[1])
+    T = float(promote_type(eltype(val), eltype(first(x)), eltype(theta), eltype(p), eltype(b)))
+    acc = zero(T)
+    if d == 1
+        v1 = val[1]
+        th1 = theta[1]
+        p1 = p[1]
+        if p1 == 2
+            @inbounds for i in eachindex(x, b)
+                dx = v1 - x[i][1]
+                acc += exp(-th1 * (dx * dx)) * b[i]
+            end
+        else
+            @inbounds for i in eachindex(x, b)
+                acc += exp(-th1 * abs(v1 - x[i][1])^p1) * b[i]
+            end
+        end
+    else
+        @inbounds for i in eachindex(x, b)
+            xi = x[i]
+            s = zero(T)
+            for l in 1:d
+                pl = p[l]
+                dx = val[l] - xi[l]
+                s += theta[l] * (pl == 2 ? dx * dx : abs(dx)^pl)
+            end
+            acc += exp(-s) * b[i]
+        end
+    end
+    return k.mu + acc
 end
 
 """
@@ -117,10 +169,10 @@ Gives the current estimate for 'val' with respect to the Kriging object k.
 """
 function (k::Kriging)(val)
     _check_dimension(k, val)
-    return k.mu + dot(_kriging_r(k, val), k.b)
+    return _kriging_predict(k, val)
 end
 
-(k::Kriging)(val::Number) = (_check_dimension(k, val); k.mu + dot(_kriging_r(k, val), k.b))
+(k::Kriging)(val::Number) = (_check_dimension(k, val); _kriging_predict(k, val))
 
 # Ordinary kriging: the trend basis is 𝟙 over every observation. Jones (2001)
 # eq. (5); see `_blup_std_error`.
