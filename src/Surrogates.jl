@@ -4,9 +4,9 @@ using Distributions: Normal, cdf, pdf, truncated
 using ExtendableSparse: ExtendableSparseMatrix
 using IterativeSolvers: cg
 using CommonSolve: solve
-using LinearAlgebra: Cholesky, ColumnNorm, Diagonal, I, LAPACKException,
-    PosDefException, SingularException, Symmetric, cholesky, diag, dot, eigvals,
-    issuccess, logdet, mul!, norm, pinv, qr, ⋅
+using LinearAlgebra: Cholesky, ColumnNorm, I, LAPACKException,
+    PosDefException, SingularException, Symmetric, cholesky, cholesky!, diag, dot,
+    eigvals!, issuccess, ldiv!, logdet, mul!, norm, pinv, qr, ⋅
 using OptimizationOptimJL: NelderMead
 using SciMLBase: OptimizationProblem
 using PrecompileTools: @compile_workload, @setup_workload

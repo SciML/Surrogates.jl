@@ -429,3 +429,30 @@ end
     # it keeps the default rather than wandering off it.
     @test isfinite(Kriging([1.0], [2.0], 0.0, 2.0).theta)
 end
+
+@testset "in-place MLE helpers match direct correlation and GLS" begin
+    x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+    y2 = [sin(p[1]) + cos(p[2]) for p in x2]
+    for p in ([2.0, 2.0], [1.5, 1.8])
+        theta = [0.3, 0.7]
+        R_ref = Surrogates._kriging_correlation(x2, p, theta)
+        D = Surrogates._kriging_pairwise_powers(x2, p, Float64)
+        R_buf = Matrix{Float64}(undef, length(x2), length(x2))
+        s = Vector{Float64}(undef, size(D, 1))
+        @test Surrogates._fill_kriging_correlation!(R_buf, D, s, theta)
+        @test Matrix(Symmetric(R_buf, :U)) ≈ R_ref
+        @test !Surrogates._fill_kriging_correlation!(R_buf, D, s, [Inf, 0.5])
+
+        F = Surrogates._try_kriging_factorize(R_ref)
+        _, _, sigma_ref = Surrogates._kriging_gls(F, y2, length(y2))
+        u = Vector{Float64}(undef, length(y2))
+        v = Vector{Float64}(undef, length(y2))
+        @test Surrogates._kriging_gls_sigma!(F, y2, u, v) ≈ sigma_ref
+    end
+
+    x1 = Float32[0.2, 1.1, 2.5, 3.8]
+    y1 = sin.(x1)
+    R1 = Surrogates._kriging_correlation(x1, 2.0f0, 0.4f0)
+    @test eltype(R1) == Float32
+    @test R1 ≈ [exp(-0.4f0 * (x1[i] - x1[j])^2) for i in 1:4, j in 1:4]
+end

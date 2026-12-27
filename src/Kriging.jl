@@ -167,16 +167,25 @@ end
 # interpolation; at 1e12 a Float64 solve still retains about four digits.
 const _KRIGING_KAPPA_MAX = 1.0e12
 
+function _copy_upper!(dst, src)
+    n = size(src, 1)
+    @inbounds for j in 1:n
+        for i in 1:j
+            dst[i, j] = src[i, j]
+        end
+    end
+    return dst
+end
+
 # The nugget that brings `cond(R + δI)` to `_KRIGING_KAPPA_MAX`, letting samples
 # lie close together without R going singular, at the cost of relaxing the
 # interpolation condition. Mohammadi et al, "An analytic comparison of
 # regularization methods for Gaussian Processes", arXiv:1602.00853.
 #
 # Only defined for BLAS element types; for generic ones the criterion is skipped
-# and the factorization below escalates instead.
-function _kriging_nugget(R, ::Type{T}) where {T <: Union{Float32, Float64}}
-    all(isfinite, R) || return zero(T)
-    S = Symmetric(R)
+# and the factorization below escalates instead. Overwrites `work`.
+function _kriging_nugget!(work, ::Type{T}) where {T <: Union{Float32, Float64}}
+    S = Symmetric(work, :U)
     # At the matrix' own precision, so a Float64 literal does not promote a
     # Float32 solve through `R + Diagonal(nugget)`.
     κ = T(_KRIGING_KAPPA_MAX)
@@ -184,7 +193,7 @@ function _kriging_nugget(R, ::Type{T}) where {T <: Union{Float32, Float64}}
     # makes thousands. It can fail to converge as an extreme scale drives R to
     # the all-ones limit, leaving the escalation below to size the nugget.
     λdiff = try
-        λ = eigvals(S)
+        λ = eigvals!(S)
         λ[end] - κ * λ[1]
     catch e
         e isa LAPACKException || rethrow()
@@ -192,7 +201,32 @@ function _kriging_nugget(R, ::Type{T}) where {T <: Union{Float32, Float64}}
     end
     return λdiff ≥ 0 ? λdiff / (κ - 1) : zero(λdiff)
 end
-_kriging_nugget(R, ::Type) = zero(eltype(R))
+_kriging_nugget!(work, ::Type) = zero(eltype(work))
+
+# Factorize the regularized correlation matrix in-place using `work` as scratch
+# space, escalating the nugget if round-off leaves it marginally indefinite.
+# Only reads the upper triangle of `R`. Callers must verify `R`'s upper triangle
+# is finite.
+function _try_kriging_factorize!(R, work; condition_nugget = true)
+    n = size(R, 1)
+    T = eltype(R)
+    nugget = if condition_nugget
+        _copy_upper!(work, R)
+        _kriging_nugget!(work, T)
+    else
+        zero(T)
+    end
+    for _ in 1:8
+        _copy_upper!(work, R)
+        @inbounds for i in 1:n
+            work[i, i] += nugget
+        end
+        F = cholesky!(Symmetric(work, :U); check = false)
+        issuccess(F) && return F
+        nugget = iszero(nugget) ? n * eps(real(float(T))) : 10 * nugget
+    end
+    return nothing
+end
 
 # Factorize the regularized correlation matrix, escalating the nugget if
 # round-off leaves it marginally indefinite. `condition_nugget = false` skips the
@@ -201,15 +235,8 @@ _kriging_nugget(R, ::Type) = zero(eltype(R))
 # regularization the final fit will use.
 function _try_kriging_factorize(R; condition_nugget = true)
     all(isfinite, R) || return nothing
-    n = size(R, 1)
-    T = eltype(R)
-    nugget = condition_nugget ? _kriging_nugget(R, T) : zero(T)
-    for _ in 1:8
-        F = cholesky(Symmetric(R + Diagonal(fill(nugget, n))), check = false)
-        issuccess(F) && return F
-        nugget = iszero(nugget) ? n * eps(real(float(T))) : 10 * nugget
-    end
-    return nothing
+    work = similar(R)
+    return _try_kriging_factorize!(R, work; condition_nugget = condition_nugget)
 end
 
 function _kriging_factorize(R)
@@ -227,11 +254,30 @@ end
 # Generalized least squares for the constant trend, given a factorization of R.
 function _kriging_gls(F, y, n)
     one_vec = ones(eltype(y), n)
-    mu = dot(one_vec, F \ y) / dot(one_vec, F \ one_vec)
-    y_minus_1mu = y - one_vec * mu
-    b = F \ y_minus_1mu
-    sigma = dot(y_minus_1mu, b) / n
+    u = F.L \ one_vec
+    v = F.L \ y
+    mu = dot(u, v) / dot(u, u)
+    w = v - mu * u
+    sigma = dot(w, w) / n
+    b = F.U \ w
     return mu, b, sigma
+end
+
+# Variance estimate only, reusing `u` and `v` buffers during MLE search.
+function _kriging_gls_sigma!(F, y, u, v)
+    n = length(y)
+    T = eltype(u)
+    fill!(u, one(T))
+    ldiv!(F.L, u)
+    copyto!(v, y)
+    ldiv!(F.L, v)
+    mu = dot(u, v) / dot(u, u)
+    acc = zero(T)
+    @inbounds @simd for i in 1:n
+        diff = v[i] - mu * u[i]
+        acc += diff * diff
+    end
+    return acc / n
 end
 
 # `p` and `theta` are indexed one entry per coordinate, so a scalar — the shape
@@ -275,14 +321,106 @@ function Kriging(
     )
 end
 
+# Precompute upper-triangular coordinate powers `|x[i][l] - x[j][l]|^p[l]`
+# once before MLE search, since `x` and `p` are fixed across evaluations.
+function _kriging_pairwise_powers(x, p, ::Type{T}) where {T}
+    n = length(x)
+    d = length(x[1])
+    m = (n * (n - 1)) ÷ 2
+    D = Matrix{T}(undef, m, d)
+    @inbounds for l in 1:d
+        pl = p[l]
+        k = 0
+        if pl == 2
+            for j in 2:n
+                xjl = x[j][l]
+                for i in 1:(j - 1)
+                    k += 1
+                    dx = x[i][l] - xjl
+                    D[k, l] = dx * dx
+                end
+            end
+        else
+            for j in 2:n
+                xjl = x[j][l]
+                for i in 1:(j - 1)
+                    k += 1
+                    D[k, l] = abs(x[i][l] - xjl)^pl
+                end
+            end
+        end
+    end
+    return D
+end
+
+# Fill the upper triangle of `R` from precomputed pairwise powers `D` and scale
+# `theta`. Returns `false` if any entry is non-finite.
+function _fill_kriging_correlation!(R, D, s, theta)
+    all(isfinite, theta) || return false
+    n = size(R, 1)
+    m, d = size(D)
+    T = eltype(R)
+    if d == 1
+        th = T(theta[1])
+        k = 0
+        @inbounds for j in 1:n
+            for i in 1:(j - 1)
+                k += 1
+                val = exp(-th * D[k, 1])
+                isfinite(val) || return false
+                R[i, j] = val
+            end
+            R[j, j] = one(T)
+        end
+    else
+        th1 = T(theta[1])
+        @inbounds @simd for k in 1:m
+            s[k] = th1 * D[k, 1]
+        end
+        @inbounds for l in 2:d
+            thl = T(theta[l])
+            @simd for k in 1:m
+                s[k] += thl * D[k, l]
+            end
+        end
+        k = 0
+        @inbounds for j in 1:n
+            for i in 1:(j - 1)
+                k += 1
+                val = exp(-s[k])
+                isfinite(val) || return false
+                R[i, j] = val
+            end
+            R[j, j] = one(T)
+        end
+    end
+    return true
+end
+
 # The power-exponential correlation matrix; indexed like `_kriging_r`.
 function _kriging_correlation(x, p, theta)
     n = length(x)
     d = length(x[1])
-    return [
-        exp(-sum(theta[l] * abs(x[i][l] - x[j][l])^p[l] for l in 1:d))
-            for i in 1:n, j in 1:n
-    ]
+    T = float(promote_type(eltype(first(x)), eltype(p), eltype(theta)))
+    R = Matrix{T}(undef, n, n)
+    diag_val = all(isfinite, theta) ? one(T) : T(NaN)
+    @inbounds for j in 1:n
+        R[j, j] = diag_val
+        xj = x[j]
+        for i in 1:(j - 1)
+            xi = x[i]
+            acc = zero(T)
+            for l in 1:d
+                pl = p[l]
+                dx = xi[l] - xj[l]
+                acc += theta[l] * (pl == 2 ? dx * dx : abs(dx)^pl)
+            end
+            val = exp(-acc)
+            R[i, j] = val
+            R[j, i] = val
+        end
+    end
+    return R
 end
 
 function _calc_kriging_coeffs(x, y, p, theta)
@@ -352,7 +490,24 @@ end
 
 # Fit the correlation scale by maximum likelihood; see `_fit_theta`.
 function _fit_kriging_theta(x, y, p, theta0; kwargs...)
-    return _fit_theta(theta -> _kriging_loglik(x, y, p, theta), theta0; kwargs...)
+    n = length(x)
+    # `_fit_theta` evaluates in Float64 (or wider if the design is, e.g., BigFloat).
+    T = float(promote_type(eltype(first(x)), eltype(p), Float64))
+    Ty = float(promote_type(T, eltype(y)))
+    D = _kriging_pairwise_powers(x, p, T)
+    R = Matrix{T}(undef, n, n)
+    work = Matrix{T}(undef, n, n)
+    s = Vector{T}(undef, size(D, 1))
+    u = Vector{Ty}(undef, n)
+    v = Vector{Ty}(undef, n)
+    return _fit_theta(theta0; kwargs...) do theta
+        _fill_kriging_correlation!(R, D, s, theta) || return -Inf
+        F = _try_kriging_factorize!(R, work)
+        F === nothing && return -Inf
+        sigma = _kriging_gls_sigma!(F, y, u, v)
+        (isfinite(sigma) && sigma > 0) || return -Inf
+        return -n / 2 * log(sigma) - logdet(F) / 2
+    end
 end
 
 """
