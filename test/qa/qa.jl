@@ -58,3 +58,16 @@ run_qa(
         :update!, :parameters, :hyperparameters, :update_hyperparameters!,
     ),
 )
+
+@testset "JET inference on InverseDistanceSurrogate prediction" begin
+    x1 = [0.2, 1.1, 2.5, 3.8]
+    y1 = sin.(x1)
+    s1 = InverseDistanceSurrogate(x1, y1, 0.0, 4.0; p = 2.0)
+    JET.@test_opt target_modules = (Surrogates,) s1(1.7)
+
+    x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+    y2 = [1.0, 2.0, 3.0, 4.0]
+    s2 = InverseDistanceSurrogate(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = 2.0)
+    JET.@test_opt target_modules = (Surrogates,) s2((1.5, 1.0))
+    JET.@test_opt target_modules = (Surrogates,) s2([1.5, 1.0])
+end

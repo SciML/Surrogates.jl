@@ -323,4 +323,25 @@ using Test
             @test all(isfinite, surr((0.0, 0.0)))
         end
     end
+
+    @testset "allocation-free scalar-response prediction" begin
+        x1 = [0.2, 1.1, 2.5, 3.8]
+        y1 = sin.(x1)
+        for p in (1.0, 2.0, 2.4)
+            s1 = InverseDistanceSurrogate(x1, y1, 0.0, 4.0; p = p)
+            @test isfinite(s1(1.7))
+            @test (@allocated s1(1.7)) == 0
+        end
+
+        x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+        y2 = [sin(pt[1]) + cos(pt[2]) for pt in x2]
+        q2t = (1.5, 1.0)
+        q2v = [1.5, 1.0]
+        for p in (1.0, 2.0, 2.4)
+            s2 = InverseDistanceSurrogate(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = p)
+            @test s2(q2t) ≈ s2(q2v)
+            @test (@allocated s2(q2t)) == 0
+            @test (@allocated s2(q2v)) == 0
+        end
+    end
 end
