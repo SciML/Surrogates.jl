@@ -254,8 +254,9 @@ end
 # Generalized least squares for the constant trend, given a factorization of R.
 function _kriging_gls(F, y, n)
     one_vec = ones(eltype(y), n)
-    u = F.L \ one_vec
-    v = F.L \ y
+    L = F.U'
+    u = L \ one_vec
+    v = L \ y
     mu = dot(u, v) / dot(u, u)
     w = v - mu * u
     sigma = dot(w, w) / n
@@ -267,10 +268,11 @@ end
 function _kriging_gls_sigma!(F, y, u, v)
     n = length(y)
     T = eltype(u)
+    L = F.U'
     fill!(u, one(T))
-    ldiv!(F.L, u)
+    ldiv!(L, u)
     copyto!(v, y)
-    ldiv!(F.L, v)
+    ldiv!(L, v)
     mu = dot(u, v) / dot(u, u)
     acc = zero(T)
     @inbounds @simd for i in 1:n
@@ -495,8 +497,8 @@ function _fit_kriging_theta(x, y, p, theta0; kwargs...)
     T = float(promote_type(eltype(first(x)), eltype(p), Float64))
     Ty = float(promote_type(T, eltype(y)))
     D = _kriging_pairwise_powers(x, p, T)
-    R = Matrix{T}(undef, n, n)
-    work = Matrix{T}(undef, n, n)
+    R = zeros(T, n, n)
+    work = zeros(T, n, n)
     s = Vector{T}(undef, size(D, 1))
     u = Vector{Ty}(undef, n)
     v = Vector{Ty}(undef, n)
