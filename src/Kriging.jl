@@ -117,14 +117,14 @@ function _kriging_r(k::Kriging, val)
     end
     return [
         exp(
-                -sum(
-                    begin
-                            dx = val[l] - x[i][l]
-                            pl = p[l]
-                            theta[l] * (pl == 2 ? dx * dx : abs(dx)^pl)
-                        end for l in 1:d
-                )
+            -sum(
+                begin
+                    dx = val[l] - x[i][l]
+                    pl = p[l]
+                    theta[l] * (pl == 2 ? dx * dx : abs(dx)^pl)
+                end for l in 1:d
             )
+        )
             for i in eachindex(x)
     ]
 end
