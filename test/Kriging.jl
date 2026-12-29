@@ -430,6 +430,11 @@ end
     @test isfinite(Kriging([1.0], [2.0], 0.0, 2.0).theta)
 end
 
+function kriging_prediction_allocation(k, val)
+    k(val)
+    return @allocated k(val)
+end
+
 @testset "allocation-free prediction and Cholesky-factor BLUP std error" begin
     x1 = [0.2, 1.1, 2.5, 3.8]
     y1 = sin.(x1)
@@ -438,7 +443,7 @@ end
         q1 = 1.7
         r1 = Surrogates._kriging_r(k1, q1)
         @test k1(q1) ≈ k1.mu + dot(r1, k1.b)
-        @test (@allocated k1(q1)) == 0
+        @test kriging_prediction_allocation(k1, q1) == 0
         f1 = ones(length(x1))
         F1 = k1.R_fact
         Rinv_r1 = F1 \ r1
@@ -453,7 +458,7 @@ end
         q2 = (1.5, 1.0)
         r2 = Surrogates._kriging_r(k2, q2)
         @test k2(q2) ≈ k2.mu + dot(r2, k2.b)
-        @test (@allocated k2(q2)) == 0
+        @test kriging_prediction_allocation(k2, q2) == 0
         f2 = ones(length(x2))
         F2 = k2.R_fact
         Rinv_r2 = F2 \ r2
