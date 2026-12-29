@@ -105,7 +105,7 @@ end
         return exp(-theta[1] * abs(val[1] - xi[1])^p[1])
     end
     s = theta[1] * abs(val[1] - xi[1])^p[1]
-    @inbounds for l in 2:d
+    for l in 2:d
         s += theta[l] * abs(val[l] - xi[l])^p[l]
     end
     return exp(-s)
@@ -127,8 +127,10 @@ function _kriging_predict(k::Kriging, val)
     d = length(x[1])
     i1 = firstindex(x)
     acc = _kriging_corr_entry(val, x[i1], theta, p, d) * b[i1]
-    @inbounds for i in (i1 + 1):lastindex(x)
-        acc += _kriging_corr_entry(val, x[i], theta, p, d) * b[i]
+    for i in (i1 + 1):lastindex(x)
+        xi = @inbounds x[i]
+        bi = @inbounds b[i]
+        acc += _kriging_corr_entry(val, xi, theta, p, d) * bi
     end
     return k.mu + acc
 end
@@ -226,7 +228,7 @@ function _try_kriging_factorize(R; condition_nugget = true)
     T = eltype(R)
     nugget = condition_nugget ? _kriging_nugget(R, T) : zero(T)
     for _ in 1:8
-        F = cholesky(Symmetric(R + Diagonal(fill(nugget, n)), :L), check = false)
+        F = cholesky(Symmetric(R + Diagonal(fill(nugget, n))), check = false)
         issuccess(F) && return F
         nugget = iszero(nugget) ? n * eps(real(float(T))) : 10 * nugget
     end

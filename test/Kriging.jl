@@ -1,4 +1,5 @@
 using LinearAlgebra
+using OffsetArrays
 using Surrogates
 using Test
 using Statistics
@@ -510,13 +511,17 @@ Base.getindex(pt::MinimalIndexablePoint, i::Int) = i == 1 ? pt.a : pt.b
         @test std_error_at_point(kc, qc) ≈ se_ref
     end
 
-    # Abstractly typed and minimal indexable query containers must match tuple queries.
+    # Abstractly typed and minimal indexable query containers must match tuple queries,
+    # while shifted-axis queries must remain bounds-checked.
     k2_any = Kriging(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = [2.0, 2.0], theta = [0.3, 0.7])
     ref_any = k2_any((0.5, 0.7))
     @test k2_any(Any[0.5, 0.7]) ≈ ref_any
     @test k2_any(MinimalIndexablePoint(0.5, 0.7)) ≈ ref_any
     @test_throws ArgumentError k2_any(Any[0.5, 0.7, 0.9])
     @test_throws ArgumentError Kriging(x1, y1, 0.0, 4.0; theta = 0.4)(MinimalIndexablePoint(0.5, 0.7))
+    q_offset = OffsetArray([0.5, 0.7], 0:1)
+    @test_throws BoundsError k2_any(q_offset)
+    @test_throws BoundsError std_error_at_point(k2_any, q_offset)
 
     # Exact exponents like big(2) and big(2)//1 must keep Float64 prediction and std error.
     k_ctrl = Kriging(x1, y1, 0.0, 4.0; p = 2, theta = 0.4)
@@ -530,10 +535,19 @@ Base.getindex(pt::MinimalIndexablePoint, i::Int) = i == 1 ? pt.a : pt.b
         @test se_big ≈ std_error_at_point(k_ctrl, 1.7)
     end
 
-    # std_error_at_point must not copy the dense O(n^2) Cholesky factor per query.
+    # std_error_at_point must not copy the dense O(n^2) Cholesky factor per query,
+    # including for fits carrying an explicitly upper-stored Cholesky factor.
     n_large = 512
     x_large = collect(range(0.0, 4.0; length = n_large))
     y_large = sin.(x_large)
     k_large = Kriging(x_large, y_large, 0.0, 4.0; p = 2.0, theta = 0.4)
     @test kriging_std_error_allocation(k_large, 1.7) <= 64 * n_large
+    F_upper = cholesky(Symmetric(Matrix(k_large.R_fact), :U))
+    k_upper = Kriging(
+        k_large.x, k_large.y, k_large.lb, k_large.ub, k_large.p, k_large.theta,
+        k_large.mu, k_large.b, k_large.sigma, F_upper, k_large.theta_auto,
+        k_large.optimize_theta,
+    )
+    @test kriging_std_error_allocation(k_upper, 1.7) <= 64 * n_large
+    @test std_error_at_point(k_upper, 1.7) ≈ reference_std_error(k_upper, 1.7) atol = interpolation_floor(k_upper)
 end
