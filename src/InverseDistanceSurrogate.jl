@@ -62,15 +62,27 @@ end
 @inline _is_one_based_coords(::Tuple) = true
 @inline _is_one_based_coords(::Vector) = true
 @inline _is_one_based_coords(a::AbstractArray) = axes(a) == (Base.OneTo(length(a)),)
-@inline _is_one_based_coords(_) = true
+@inline _is_one_based_coords(_) = false
+
+@noinline function _invdist_dim_mismatch(lp, lx)
+    throw(DimensionMismatch("Coordinate length $lp does not match sample length $lx"))
+end
+
+@inline _widen_accum(x::Float16) = Float32(x)
+@inline _widen_accum(x) = x
+
+@inline _widen_hit(x::Float16) = Float32(x)
+@inline _widen_hit(x::Union{Int8, Int16, Int32}) = Int64(x)
+@inline _widen_hit(x::Union{UInt8, UInt16, UInt32}) = UInt64(x)
+@inline _widen_hit(x) = x
 
 @inline _is_well_scaled_sq(s::AbstractFloat) = isfinite(s) && s >= floatmin(typeof(s))
 @inline _is_well_scaled_sq(s) = isfinite(s) && s > zero(s)
 
 @inline function _invdist_norm_scaled(point, xi, d)
-    m = abs(float(point[1] - xi[1]))
+    m = abs(_widen_accum(float(point[1]) - float(xi[1])))
     @inbounds for j in 2:d
-        aj = abs(float(point[j] - xi[j]))
+        aj = abs(_widen_accum(float(point[j]) - float(xi[j])))
         if aj > m
             m = aj
         end
@@ -78,9 +90,9 @@ end
     if m == 0 || !isfinite(m)
         return m
     end
-    s = abs2(float(point[1] - xi[1]) / m)
+    s = abs2(_widen_accum(float(point[1]) - float(xi[1])) / m)
     @inbounds for j in 2:d
-        s += abs2(float(point[j] - xi[j]) / m)
+        s += abs2(_widen_accum(float(point[j]) - float(xi[j])) / m)
     end
     return m * sqrt(s)
 end
@@ -90,19 +102,22 @@ end
         return norm(point .- xi)
     end
     d = length(xi)
+    length(point) == d || _invdist_dim_mismatch(length(point), d)
     if d == 1
-        return float(abs(point[1] - xi[1]))
+        return abs(float(point[1]) - float(xi[1]))
     end
-    dx1 = float(point[1] - xi[1])
+    dx1_raw = float(point[1]) - float(xi[1])
+    T_out = typeof(abs(dx1_raw))
+    dx1 = _widen_accum(dx1_raw)
     s = abs2(dx1)
     @inbounds for j in 2:d
-        dx = float(point[j] - xi[j])
+        dx = _widen_accum(float(point[j]) - float(xi[j]))
         s += abs2(dx)
     end
     if _is_well_scaled_sq(s)
-        return sqrt(s)
+        return T_out(sqrt(s))
     end
-    return _invdist_norm_scaled(point, xi, d)
+    return T_out(_invdist_norm_scaled(point, xi, d))
 end
 
 function _invdist_eval(x, y::AbstractVector{<:Number}, point, p)
@@ -115,28 +130,31 @@ function _invdist_eval(x, y::AbstractVector{<:Number}, point, p)
     # because `norm` of a zero vector of duals is NaN, and a dual carrying a
     # nonzero derivative is not equal to zero.
     if !isfinite(d_min^(-p))
-        Tw = promote_type(typeof(d_min), eltype(y))
-        acc = zero(Tw)
+        y1 = first(y)
+        T_ret = typeof(y1 / 1)
+        acc = zero(_widen_hit(y1))
         hits = 0
         @inbounds for i in eachindex(x, y)
             if !isfinite(_invdist_norm(point, x[i])^(-p))
-                acc += y[i]
+                acc += _widen_hit(y[i])
                 hits += 1
             end
         end
-        return acc / hits
+        return T_ret(acc / hits)
     end
     # (d / d_min)^(-p) is the same convex combination as d^(-p) with the
     # largest weight pinned at one, so nothing overflows or underflows.
     w1 = (_invdist_norm(point, first(x)) / d_min)^(-p)
-    num = w1 * first(y)
-    den = w1
+    num1 = w1 * first(y)
+    T_out = typeof(num1 / w1)
+    num = _widen_accum(num1)
+    den = _widen_accum(w1)
     @inbounds for i in (firstindex(x) + 1):lastindex(x)
         w = (_invdist_norm(point, x[i]) / d_min)^(-p)
-        num += w * y[i]
-        den += w
+        num += _widen_accum(w * y[i])
+        den += _widen_accum(w)
     end
-    return num / den
+    return T_out(num / den)
 end
 
 function _invdist_eval(x, y, point, p)

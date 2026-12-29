@@ -393,5 +393,62 @@ using Test
         @test so(OffsetArray([1.0, 0.0], 0:1)) ≈ 0.25
         sc = InverseDistanceSurrogate([[0.0, 0.0], [4.0, 0.0]], [0.0, 1.0], [0.0, 0.0], [4.0, 1.0]; p = 1.0)
         @test sc([1.0, 0.0]) ≈ 0.25
+
+        # Exact hits must use response arithmetic independent of low-precision coordinate type.
+        s_hit = InverseDistanceSurrogate(
+            Float16[0, 0, 2], [100000, 112000, 150000], Float16(0), Float16(2); p = 1.0
+        )
+        @test s_hit(Float16(0)) == 106000.0
+        @test s_hit(Float16(2)) == 150000.0
+        s_hit_vec = InverseDistanceSurrogate(
+            Float16[0, 0, 2], [[100000], [112000], [150000]], Float16(0), Float16(2); p = 1.0
+        )
+        @test s_hit_vec(Float16(0)) == [106000.0]
+        @test s_hit_vec(Float16(2)) == [150000.0]
+
+        # Low-precision streaming reduction must not saturate the denominator at 2048 samples.
+        corners = [
+            ntuple(j -> ((i >> (j - 1)) & 1) == 0 ? Float16(-1) : Float16(1), 12)
+                for i in 0:4095
+        ]
+        y_half_a = vcat(fill(Float16(1), 2048), fill(Float16(0), 2048))
+        y_half_b = vcat(fill(Float16(0), 2048), fill(Float16(1), 2048))
+        q_origin = ntuple(_ -> Float16(0), 12)
+        for yc in (y_half_a, y_half_b)
+            s_cube = InverseDistanceSurrogate(
+                corners, yc, fill(Float16(-1), 12), fill(Float16(1), 12); p = Float16(1)
+            )
+            @test s_cube(q_origin) === Float16(0.5)
+        end
+
+        # Many small Float16 squared coordinates must not be dropped when added to a large term.
+        pt_big = vcat(Float16(30), fill(Float16(0.5), 255))
+        pt_neg = vcat(Float16(-30), fill(Float16(0), 255))
+        d_exact = sqrt(900.0 + 255.0 / 4.0)
+        expected_small = d_exact / (30.0 + d_exact)
+        for (p1, p2) in ((pt_big, pt_neg), (reverse(pt_big), reverse(pt_neg)))
+            s_small = InverseDistanceSurrogate(
+                [p1, p2], [0.0, 1.0], fill(Float16(-30), 256), fill(Float16(30), 256); p = 1.0
+            )
+            @test s_small(fill(Float16(0), 256)) ≈ expected_small rtol = 1.0e-3
+            s_small_vec = InverseDistanceSurrogate(
+                [p1, p2], [[0.0], [1.0]], fill(Float16(-30), 256), fill(Float16(30), 256);
+                p = 1.0,
+            )
+            @test s_small_vec(fill(Float16(0), 256))[1] ≈ expected_small rtol = 1.0e-3
+        end
+
+        # Signed Int16 minimum difference must remain nonnegative for fractional exponents.
+        s_i16 = InverseDistanceSurrogate(
+            Int16[0, -32767], [0.0, 1.0], Int16(-32768), Int16(0); p = 1.5
+        )
+        @test s_i16(Int16(-32768)) ≈ 1.0 / (1.0 + 32768.0^(-1.5))
+
+        # Broadcast-compatible non-indexed iterables (e.g. generators) must keep working.
+        s_gen = InverseDistanceSurrogate(
+            [(0.0, 0.0), (4.0, 0.0)], [0.0, 1.0], [0.0, 0.0], [4.0, 1.0]; p = 1.0
+        )
+        @test s_gen((v for v in (1.0, 0.0))) ≈ 0.25
+        @test s_gen((1.0, 0.0)) ≈ 0.25
     end
 end
