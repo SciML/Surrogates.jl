@@ -1,3 +1,4 @@
+using OffsetArrays
 using Surrogates
 using Test
 
@@ -357,5 +358,40 @@ using Test
         si2 = InverseDistanceSurrogate(xi2, yi, Int32[0, 0], Int32[80000, 80000]; p = 2.0)
         sf2 = InverseDistanceSurrogate(xf2, yi, [0.0, 0.0], [80000.0, 80000.0]; p = 2.0)
         @test si2((Int32(50000), Int32(30000))) ≈ sf2((50000.0, 30000.0))
+
+        # Float16 overflow and Float32 underflow in squared coordinates must stay scale-invariant.
+        xf16 = [(Float16(0), Float16(0)), (Float16(1200), Float16(0))]
+        sf16 = InverseDistanceSurrogate(
+            xf16, Float16[0, 1], Float16[0, 0], Float16[1200, 1]; p = Float16(1)
+        )
+        @test sf16((Float16(300), Float16(0))) ≈ Float16(0.25)
+        sf16_vec = InverseDistanceSurrogate(
+            xf16, [Float16[0, 0], Float16[1, 2]], Float16[0, 0], Float16[1200, 1];
+            p = Float16(1),
+        )
+        @test sf16_vec((Float16(300), Float16(0))) ≈ Float16[0.25, 0.5]
+
+        xf32 = [(0.0f0, 0.0f0), (4.0f-25, 0.0f0)]
+        sf32 = InverseDistanceSurrogate(
+            xf32, Float32[0, 1], Float32[0, 0], Float32[4.0f-25, 1.0f-25]; p = 1.0f0
+        )
+        @test sf32((1.0f-25, 0.0f0)) ≈ 0.25f0
+        @test sf32((0.0f0, 0.0f0)) == 0.0f0
+        @test sf32((4.0f-25, 0.0f0)) == 1.0f0
+
+        # Float64 exponent p must promote Float16 weights/responses to Float64.
+        for p in (1.0, 2.0, 2.4)
+            s_prom = InverseDistanceSurrogate(
+                Float16[0, 2], Float16[40000, 48000], Float16(0), Float16(2); p = p
+            )
+            @test s_prom(Float16(1)) ≈ 44000.0
+        end
+
+        # Offset coordinate vectors must honor their axes instead of assuming 1-based indexing.
+        xo = [OffsetArray([0.0, 0.0], 0:1), OffsetArray([4.0, 0.0], 0:1)]
+        so = InverseDistanceSurrogate(xo, [0.0, 1.0], [0.0, 0.0], [4.0, 1.0]; p = 1.0)
+        @test so(OffsetArray([1.0, 0.0], 0:1)) ≈ 0.25
+        sc = InverseDistanceSurrogate([[0.0, 0.0], [4.0, 0.0]], [0.0, 1.0], [0.0, 0.0], [4.0, 1.0]; p = 1.0)
+        @test sc([1.0, 0.0]) ≈ 0.25
     end
 end

@@ -58,7 +58,37 @@ function InverseDistanceSurrogate(x, y, lb, ub; p::Number = 1.0)
     return InverseDistanceSurrogate(x, y, lb, ub, p)
 end
 
+@inline _is_one_based_coords(::Number) = true
+@inline _is_one_based_coords(::Tuple) = true
+@inline _is_one_based_coords(::Vector) = true
+@inline _is_one_based_coords(a::AbstractArray) = axes(a) == (Base.OneTo(length(a)),)
+@inline _is_one_based_coords(_) = true
+
+@inline _is_well_scaled_sq(s::AbstractFloat) = isfinite(s) && s >= floatmin(typeof(s))
+@inline _is_well_scaled_sq(s) = isfinite(s) && s > zero(s)
+
+@inline function _invdist_norm_scaled(point, xi, d)
+    m = abs(float(point[1] - xi[1]))
+    @inbounds for j in 2:d
+        aj = abs(float(point[j] - xi[j]))
+        if aj > m
+            m = aj
+        end
+    end
+    if m == 0 || !isfinite(m)
+        return m
+    end
+    s = abs2(float(point[1] - xi[1]) / m)
+    @inbounds for j in 2:d
+        s += abs2(float(point[j] - xi[j]) / m)
+    end
+    return m * sqrt(s)
+end
+
 @inline function _invdist_norm(point, xi)
+    if !(_is_one_based_coords(point) && _is_one_based_coords(xi))
+        return norm(point .- xi)
+    end
     d = length(xi)
     if d == 1
         return float(abs(point[1] - xi[1]))
@@ -69,27 +99,16 @@ end
         dx = float(point[j] - xi[j])
         s += abs2(dx)
     end
-    return sqrt(s)
-end
-
-@inline function _invdist_weight(di, d_min, p)
-    if p == 1
-        return d_min / di
-    elseif p == 2
-        r = d_min / di
-        return r * r
-    else
-        return (di / d_min)^(-p)
+    if _is_well_scaled_sq(s)
+        return sqrt(s)
     end
+    return _invdist_norm_scaled(point, xi, d)
 end
 
 function _invdist_eval(x, y::AbstractVector{<:Number}, point, p)
     d_min = _invdist_norm(point, first(x))
     @inbounds for i in (firstindex(x) + 1):lastindex(x)
-        di = _invdist_norm(point, x[i])
-        if di < d_min
-            d_min = di
-        end
+        d_min = min(d_min, _invdist_norm(point, x[i]))
     end
     # A query on a sample point returns that response, averaged over ties,
     # instead of Inf / Inf. Tested through the weight rather than `d_min == 0`
@@ -109,11 +128,11 @@ function _invdist_eval(x, y::AbstractVector{<:Number}, point, p)
     end
     # (d / d_min)^(-p) is the same convex combination as d^(-p) with the
     # largest weight pinned at one, so nothing overflows or underflows.
-    w1 = _invdist_weight(_invdist_norm(point, first(x)), d_min, p)
+    w1 = (_invdist_norm(point, first(x)) / d_min)^(-p)
     num = w1 * first(y)
     den = w1
     @inbounds for i in (firstindex(x) + 1):lastindex(x)
-        w = _invdist_weight(_invdist_norm(point, x[i]), d_min, p)
+        w = (_invdist_norm(point, x[i]) / d_min)^(-p)
         num += w * y[i]
         den += w
     end
@@ -127,7 +146,7 @@ function _invdist_eval(x, y, point, p)
         hits = findall(dᵢ -> !isfinite(dᵢ^(-p)), d)
         return sum(y[i] for i in hits) / length(hits)
     end
-    w = [_invdist_weight(d[i], d_min, p) for i in eachindex(d)]
+    w = [(d[i] / d_min)^(-p) for i in eachindex(d)]
     return sum(w[i] * y[i] for i in eachindex(w)) / sum(w)
 end
 

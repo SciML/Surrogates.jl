@@ -538,6 +538,20 @@ end
             @test result[1] isa Number
             # Reverse mode has to agree with forward mode.
             @test result[1] ≈ ForwardDiff.derivative(my_inverse, 5.0)
+
+            # Differentiation through the exponent p must work at p = 1.0, 2.0, and general p.
+            for p_val in (1.0, 2.0, 2.4)
+                expected = -log(3.0) * 3.0^p_val / (1.0 + 3.0^p_val)^2
+                dp = Zygote.gradient(
+                    p -> InverseDistanceSurrogate([0.0, 4.0], [0.0, 1.0], 0.0, 4.0; p = p)(1.0),
+                    p_val,
+                )[1]
+                @test dp ≈ expected
+                @test ForwardDiff.derivative(
+                    p -> InverseDistanceSurrogate([0.0, 4.0], [0.0, 1.0], 0.0, 4.0; p = p)(1.0),
+                    p_val,
+                ) ≈ expected
+            end
         end
 
         @testset "Lobachevsky" begin
