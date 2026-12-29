@@ -435,6 +435,11 @@ function kriging_prediction_allocation(k, val)
     return @allocated k(val)
 end
 
+function kriging_std_error_allocation(k, val)
+    std_error_at_point(k, val)
+    return @allocated std_error_at_point(k, val)
+end
+
 struct MinimalIndexablePoint
     a::Float64
     b::Float64
@@ -512,4 +517,23 @@ Base.getindex(pt::MinimalIndexablePoint, i::Int) = i == 1 ? pt.a : pt.b
     @test k2_any(MinimalIndexablePoint(0.5, 0.7)) ≈ ref_any
     @test_throws ArgumentError k2_any(Any[0.5, 0.7, 0.9])
     @test_throws ArgumentError Kriging(x1, y1, 0.0, 4.0; theta = 0.4)(MinimalIndexablePoint(0.5, 0.7))
+
+    # Exact exponents like big(2) and big(2)//1 must keep Float64 prediction and std error.
+    k_ctrl = Kriging(x1, y1, 0.0, 4.0; p = 2, theta = 0.4)
+    for p_exact in (big(2), big(2) // 1)
+        k_big = Kriging(x1, y1, 0.0, 4.0; p = p_exact, theta = 0.4)
+        pred_big = k_big(1.7)
+        se_big = std_error_at_point(k_big, 1.7)
+        @test pred_big isa Float64
+        @test se_big isa Float64
+        @test pred_big ≈ k_ctrl(1.7)
+        @test se_big ≈ std_error_at_point(k_ctrl, 1.7)
+    end
+
+    # std_error_at_point must not copy the dense O(n^2) Cholesky factor per query.
+    n_large = 512
+    x_large = collect(range(0.0, 4.0; length = n_large))
+    y_large = sin.(x_large)
+    k_large = Kriging(x_large, y_large, 0.0, 4.0; p = 2.0, theta = 0.4)
+    @test kriging_std_error_allocation(k_large, 1.7) <= 64 * n_large
 end

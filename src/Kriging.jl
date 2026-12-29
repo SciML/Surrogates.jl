@@ -100,22 +100,13 @@ function Base.getproperty(k::Kriging, s::Symbol)
     return getfield(k, s)
 end
 
-@inline function _kriging_coord_dist(dx, pl)
-    if pl == 2 && dx isa AbstractFloat && pl isa Real
-        T = promote_type(typeof(dx), typeof(pl))
-        d = T(dx)
-        return d * d
-    end
-    return abs(dx)^pl
-end
-
 @inline function _kriging_corr_entry(val, xi, theta, p, d)
     if d == 1
-        return exp(-theta[1] * _kriging_coord_dist(val[1] - xi[1], p[1]))
+        return exp(-theta[1] * abs(val[1] - xi[1])^p[1])
     end
-    s = theta[1] * _kriging_coord_dist(val[1] - xi[1], p[1])
+    s = theta[1] * abs(val[1] - xi[1])^p[1]
     @inbounds for l in 2:d
-        s += theta[l] * _kriging_coord_dist(val[l] - xi[l], p[l])
+        s += theta[l] * abs(val[l] - xi[l])^p[l]
     end
     return exp(-s)
 end
@@ -235,7 +226,7 @@ function _try_kriging_factorize(R; condition_nugget = true)
     T = eltype(R)
     nugget = condition_nugget ? _kriging_nugget(R, T) : zero(T)
     for _ in 1:8
-        F = cholesky(Symmetric(R + Diagonal(fill(nugget, n))), check = false)
+        F = cholesky(Symmetric(R + Diagonal(fill(nugget, n)), :L), check = false)
         issuccess(F) && return F
         nugget = iszero(nugget) ? n * eps(real(float(T))) : 10 * nugget
     end
