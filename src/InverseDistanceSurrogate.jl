@@ -61,13 +61,13 @@ end
 @inline function _invdist_norm(point, xi)
     d = length(xi)
     if d == 1
-        return abs(point[1] - xi[1])
+        return float(abs(point[1] - xi[1]))
     end
-    T = float(promote_type(eltype(point), eltype(xi)))
-    s = zero(T)
-    @inbounds for j in 1:d
-        dx = point[j] - xi[j]
-        s += dx * dx
+    dx1 = float(point[1] - xi[1])
+    s = abs2(dx1)
+    @inbounds for j in 2:d
+        dx = float(point[j] - xi[j])
+        s += abs2(dx)
     end
     return sqrt(s)
 end

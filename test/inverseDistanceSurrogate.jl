@@ -324,13 +324,18 @@ using Test
         end
     end
 
+    function invdist_prediction_allocation(s, val)
+        s(val)
+        return @allocated s(val)
+    end
+
     @testset "allocation-free scalar-response prediction" begin
         x1 = [0.2, 1.1, 2.5, 3.8]
         y1 = sin.(x1)
         for p in (1.0, 2.0, 2.4)
             s1 = InverseDistanceSurrogate(x1, y1, 0.0, 4.0; p = p)
             @test isfinite(s1(1.7))
-            @test (@allocated s1(1.7)) == 0
+            @test invdist_prediction_allocation(s1, 1.7) == 0
         end
 
         x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
@@ -340,8 +345,17 @@ using Test
         for p in (1.0, 2.0, 2.4)
             s2 = InverseDistanceSurrogate(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = p)
             @test s2(q2t) ≈ s2(q2v)
-            @test (@allocated s2(q2t)) == 0
-            @test (@allocated s2(q2v)) == 0
+            @test s2(Any[1.5, 1.0]) ≈ s2(q2t)
+            @test invdist_prediction_allocation(s2, q2t) == 0
+            @test invdist_prediction_allocation(s2, q2v) == 0
         end
+
+        # Int32 coordinates whose squared differences overflow Int32 must match Float64.
+        xi2 = [(Int32(0), Int32(0)), (Int32(20000), Int32(50000)), (Int32(40000), Int32(10000)), (Int32(60000), Int32(60000))]
+        xf2 = [(Float64(a), Float64(b)) for (a, b) in xi2]
+        yi = [1.0, 2.0, 4.0, 8.0]
+        si2 = InverseDistanceSurrogate(xi2, yi, Int32[0, 0], Int32[80000, 80000]; p = 2.0)
+        sf2 = InverseDistanceSurrogate(xf2, yi, [0.0, 0.0], [80000.0, 80000.0]; p = 2.0)
+        @test si2((Int32(50000), Int32(30000))) ≈ sf2((50000.0, 30000.0))
     end
 end
