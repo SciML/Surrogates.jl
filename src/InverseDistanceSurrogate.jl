@@ -59,7 +59,7 @@ function InverseDistanceSurrogate(x, y, lb, ub; p::Number = 1.0)
 end
 
 @inline _is_fast_float_coords(::T) where {T <: AbstractFloat} = isconcretetype(T)
-@inline _is_fast_float_coords(::NTuple{N, T}) where {N, T <: AbstractFloat} =
+@inline _is_fast_float_coords(::Tuple{T, Vararg{T}}) where {T <: AbstractFloat} =
     isconcretetype(T)
 @inline _is_fast_float_coords(::Vector{T}) where {T <: AbstractFloat} = isconcretetype(T)
 @inline _is_fast_float_coords(a::AbstractArray{T}) where {T <: AbstractFloat} =
