@@ -450,5 +450,40 @@ using Test
         )
         @test s_gen((v for v in (1.0, 0.0))) ≈ 0.25
         @test s_gen((1.0, 0.0)) ≈ 0.25
+
+        # Large-offset Int64 timestamps must subtract before float conversion.
+        t0 = 1_700_000_000_000_000_000
+        for origin in (t0, 0)
+            s_ts = InverseDistanceSurrogate(
+                [origin, origin + 200], [0.0, 1.0], origin, origin + 200; p = 1.0
+            )
+            @test s_ts(origin + 100) ≈ 0.5
+            s_ts_vec = InverseDistanceSurrogate(
+                [(origin, origin), (origin + 200, origin)], [[0.0], [1.0]],
+                [origin, origin], [origin + 200, origin + 1]; p = 1.0,
+            )
+            @test s_ts_vec((origin + 100, origin)) ≈ [0.5]
+        end
+
+        # Heterogeneous coordinate tuples must preserve later higher-precision coordinates.
+        s_mix_a = InverseDistanceSurrogate(
+            [(Float16(0), 0.0), (Float16(0), 400000.0)], [0.0, 1.0],
+            [0.0, 0.0], [1.0, 400000.0]; p = 1.0,
+        )
+        @test s_mix_a((Float16(0), 100000.0)) ≈ 0.25
+        s_mix_b = InverseDistanceSurrogate(
+            [(0.0, Float16(0)), (400000.0, Float16(0))], [0.0, 1.0],
+            [0.0, 0.0], [400000.0, 1.0]; p = 1.0,
+        )
+        @test s_mix_b((100000.0, Float16(0))) ≈ 0.25
+
+        # Abstract/mixed response element types must preserve exact hits and weighted means.
+        s_real_a = InverseDistanceSurrogate([0.0, 2.0], Real[Float16(0), 100000.0], 0.0, 2.0; p = 1.0)
+        @test s_real_a(2.0) == 100000.0
+        s_real_b = InverseDistanceSurrogate([2.0, 0.0], Real[100000.0, Float16(0)], 0.0, 2.0; p = 1.0)
+        @test s_real_b(2.0) == 100000.0
+        s_cplx = InverseDistanceSurrogate([0.0, 2.0], Number[1.0, 1im], 0.0, 2.0; p = 1.0)
+        @test s_cplx(2.0) == 1im
+        @test s_cplx(1.0) ≈ 0.5 + 0.5im
     end
 end

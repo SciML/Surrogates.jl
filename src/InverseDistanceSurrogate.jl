@@ -58,14 +58,16 @@ function InverseDistanceSurrogate(x, y, lb, ub; p::Number = 1.0)
     return InverseDistanceSurrogate(x, y, lb, ub, p)
 end
 
-@inline _is_one_based_coords(::Number) = true
-@inline _is_one_based_coords(::Tuple) = true
-@inline _is_one_based_coords(::Vector) = true
-@inline _is_one_based_coords(a::AbstractArray) = axes(a) == (Base.OneTo(length(a)),)
-@inline _is_one_based_coords(_) = false
+@inline _is_fast_float_coords(::T) where {T <: AbstractFloat} = isconcretetype(T)
+@inline _is_fast_float_coords(::NTuple{N, T}) where {N, T <: AbstractFloat} =
+    isconcretetype(T)
+@inline _is_fast_float_coords(::Vector{T}) where {T <: AbstractFloat} = isconcretetype(T)
+@inline _is_fast_float_coords(a::AbstractArray{T}) where {T <: AbstractFloat} =
+    isconcretetype(T) && axes(a) == (Base.OneTo(length(a)),)
+@inline _is_fast_float_coords(_) = false
 
 @noinline function _invdist_dim_mismatch(lp, lx)
-    throw(DimensionMismatch("Coordinate length $lp does not match sample length $lx"))
+    throw(DimensionMismatch(lazy"Coordinate length $lp does not match sample length $lx"))
 end
 
 @inline _widen_accum(x::Float16) = Float32(x)
@@ -80,9 +82,9 @@ end
 @inline _is_well_scaled_sq(s) = isfinite(s) && s > zero(s)
 
 @inline function _invdist_norm_scaled(point, xi, d)
-    m = abs(_widen_accum(float(point[1]) - float(xi[1])))
+    m = abs(_widen_accum(point[1] - xi[1]))
     @inbounds for j in 2:d
-        aj = abs(_widen_accum(float(point[j]) - float(xi[j])))
+        aj = abs(_widen_accum(point[j] - xi[j]))
         if aj > m
             m = aj
         end
@@ -90,28 +92,28 @@ end
     if m == 0 || !isfinite(m)
         return m
     end
-    s = abs2(_widen_accum(float(point[1]) - float(xi[1])) / m)
+    s = abs2(_widen_accum(point[1] - xi[1]) / m)
     @inbounds for j in 2:d
-        s += abs2(_widen_accum(float(point[j]) - float(xi[j])) / m)
+        s += abs2(_widen_accum(point[j] - xi[j]) / m)
     end
     return m * sqrt(s)
 end
 
 @inline function _invdist_norm(point, xi)
-    if !(_is_one_based_coords(point) && _is_one_based_coords(xi))
+    if !(_is_fast_float_coords(point) && _is_fast_float_coords(xi))
         return norm(point .- xi)
     end
     d = length(xi)
     length(point) == d || _invdist_dim_mismatch(length(point), d)
     if d == 1
-        return abs(float(point[1]) - float(xi[1]))
+        return abs(point[1] - xi[1])
     end
-    dx1_raw = float(point[1]) - float(xi[1])
-    T_out = typeof(abs(dx1_raw))
+    dx1_raw = point[1] - xi[1]
+    T_out = typeof(dx1_raw)
     dx1 = _widen_accum(dx1_raw)
     s = abs2(dx1)
     @inbounds for j in 2:d
-        dx = _widen_accum(float(point[j]) - float(xi[j]))
+        dx = _widen_accum(point[j] - xi[j])
         s += abs2(dx)
     end
     if _is_well_scaled_sq(s)
@@ -120,7 +122,21 @@ end
     return T_out(_invdist_norm_scaled(point, xi, d))
 end
 
-function _invdist_eval(x, y::AbstractVector{<:Number}, point, p)
+function _invdist_eval_generic(x, y, point, p)
+    d = [_invdist_norm(point, x[i]) for i in eachindex(x)]
+    d_min = minimum(d)
+    if !isfinite(d_min^(-p))
+        hits = findall(dᵢ -> !isfinite(dᵢ^(-p)), d)
+        return sum(y[i] for i in hits) / length(hits)
+    end
+    w = [(d[i] / d_min)^(-p) for i in eachindex(d)]
+    return sum(w[i] * y[i] for i in eachindex(w)) / sum(w)
+end
+
+function _invdist_eval(x, y::AbstractVector{T}, point, p) where {T <: Number}
+    if !isconcretetype(T)
+        return _invdist_eval_generic(x, y, point, p)
+    end
     d_min = _invdist_norm(point, first(x))
     @inbounds for i in (firstindex(x) + 1):lastindex(x)
         d_min = min(d_min, _invdist_norm(point, x[i]))
@@ -158,14 +174,7 @@ function _invdist_eval(x, y::AbstractVector{<:Number}, point, p)
 end
 
 function _invdist_eval(x, y, point, p)
-    d = [_invdist_norm(point, x[i]) for i in eachindex(x)]
-    d_min = minimum(d)
-    if !isfinite(d_min^(-p))
-        hits = findall(dᵢ -> !isfinite(dᵢ^(-p)), d)
-        return sum(y[i] for i in hits) / length(hits)
-    end
-    w = [(d[i] / d_min)^(-p) for i in eachindex(d)]
-    return sum(w[i] * y[i] for i in eachindex(w)) / sum(w)
+    return _invdist_eval_generic(x, y, point, p)
 end
 
 function (inverSurr::InverseDistanceSurrogate)(val)

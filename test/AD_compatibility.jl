@@ -552,6 +552,16 @@ end
                     p_val,
                 ) ≈ expected
             end
+
+            # Partial-coordinate ForwardDiff with a constant first coordinate must preserve duals.
+            s_part = InverseDistanceSurrogate(
+                [(0.0, 0.0), (0.0, 4.0)], [0.0, 1.0], [0.0, 0.0], [1.0, 4.0]; p = 1.0
+            )
+            @test ForwardDiff.derivative(t -> s_part((0.0, t)), 1.0) ≈ 0.25
+            s_part_vec = InverseDistanceSurrogate(
+                [(0.0, 0.0), (0.0, 4.0)], [[0.0], [1.0]], [0.0, 0.0], [1.0, 4.0]; p = 1.0
+            )
+            @test ForwardDiff.derivative(t -> s_part_vec((0.0, t))[1], 1.0) ≈ 0.25
         end
 
         @testset "Lobachevsky" begin
