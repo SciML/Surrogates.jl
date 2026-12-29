@@ -229,8 +229,8 @@ end
 
 Standard error of the best linear unbiased predictor, given the process variance
 `sigma`, the cross-covariance `r` between the query point and the observations,
-the trend basis `f` over the observations, and a factorization `F` of the
-regularized covariance matrix:
+the trend basis `f` over the observations, and the Cholesky factorization `F`
+of the regularized covariance matrix:
 
     s²(x) = σ² [ 1 - rᵀR⁻¹r + (1 - fᵀR⁻¹r)² / (fᵀR⁻¹f) ]
 

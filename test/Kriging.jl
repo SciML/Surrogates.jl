@@ -435,6 +435,13 @@ function kriging_prediction_allocation(k, val)
     return @allocated k(val)
 end
 
+struct MinimalIndexablePoint
+    a::Float64
+    b::Float64
+end
+Base.length(::MinimalIndexablePoint) = 2
+Base.getindex(pt::MinimalIndexablePoint, i::Int) = i == 1 ? pt.a : pt.b
+
 @testset "allocation-free prediction and Cholesky-factor BLUP std error" begin
     x1 = [0.2, 1.1, 2.5, 3.8]
     y1 = sin.(x1)
@@ -465,4 +472,44 @@ end
         ref_se2 = sqrt(max(k2.sigma * (1 - dot(r2, Rinv_r2) + (1 - dot(f2, Rinv_r2))^2 / dot(f2, F2 \ f2)), 0.0))
         @test std_error_at_point(k2, q2) ≈ ref_se2
     end
+
+    # Int32 coordinates whose differences overflow Int32 when squared must match Float64.
+    xi = Int32[0, 20000, 40000, 60000]
+    yi = [1.0, 2.0, 4.0, 8.0]
+    ki = Kriging(xi, yi, Int32(0), Int32(80000); theta = 1.0e-9)
+    kf = Kriging(Float64.(xi), yi, 0.0, 80000.0; theta = 1.0e-9)
+    @test ki(Int32(50000)) ≈ kf(50000.0)
+    @test std_error_at_point(ki, Int32(50000)) ≈ std_error_at_point(kf, 50000.0)
+
+    xi2 = [(Int32(0), Int32(0)), (Int32(20000), Int32(50000)), (Int32(40000), Int32(10000)), (Int32(60000), Int32(60000))]
+    xf2 = [(Float64(a), Float64(b)) for (a, b) in xi2]
+    ki2 = Kriging(xi2, yi, Int32[0, 0], Int32[80000, 80000]; p = [2.0, 1.5], theta = [1.0e-9, 1.0e-7])
+    kf2 = Kriging(xf2, yi, [0.0, 0.0], [80000.0, 80000.0]; p = [2.0, 1.5], theta = [1.0e-9, 1.0e-7])
+    @test ki2((Int32(50000), Int32(30000))) ≈ kf2((50000.0, 30000.0))
+    @test std_error_at_point(ki2, (Int32(50000), Int32(30000))) ≈ std_error_at_point(kf2, (50000.0, 30000.0))
+
+    # Complex queries must preserve magnitude-powered correlations and real result type.
+    for p in (2.0, 1.5)
+        kc = Kriging(x1, y1, 0.0, 4.0; p = p, theta = 0.4)
+        qc = 1.7 + 0.2im
+        rc_ref = [exp(-0.4 * abs(qc - xi_val)^p) for xi_val in x1]
+        n = length(x1)
+        R_ref = [exp(-0.4 * abs(x1[i] - x1[j])^p) for i in 1:n, j in 1:n]
+        A_ref = [R_ref ones(n); ones(1, n) zeros(1, 1)]
+        w_ref = A_ref \ [rc_ref; 1.0]
+        mean_ref = dot(w_ref[1:n], y1)
+        se_ref = sqrt(max(kc.sigma * (1.0 - dot([rc_ref; 1.0], w_ref)), 0.0))
+        pred_c = kc(qc)
+        @test pred_c isa Real
+        @test pred_c ≈ mean_ref
+        @test std_error_at_point(kc, qc) ≈ se_ref
+    end
+
+    # Abstractly typed and minimal indexable query containers must match tuple queries.
+    k2_any = Kriging(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = [2.0, 2.0], theta = [0.3, 0.7])
+    ref_any = k2_any((0.5, 0.7))
+    @test k2_any(Any[0.5, 0.7]) ≈ ref_any
+    @test k2_any(MinimalIndexablePoint(0.5, 0.7)) ≈ ref_any
+    @test_throws ArgumentError k2_any(Any[0.5, 0.7, 0.9])
+    @test_throws ArgumentError Kriging(x1, y1, 0.0, 4.0; theta = 0.4)(MinimalIndexablePoint(0.5, 0.7))
 end

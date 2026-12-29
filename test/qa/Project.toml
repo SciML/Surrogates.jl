@@ -1,5 +1,6 @@
 [deps]
 AbstractGPs = "99985d1d-32ba-4be9-9821-2ec096f28918"
+AllocCheck = "9b6a8646-10ed-4001-bbdc-1d2f46dfbb1a"
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
 GaussianMixtures = "cc18c42c-b769-54ff-9e2a-b28141a64aae"
 JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
@@ -17,6 +18,7 @@ Surrogates = {path = "../.."}
 
 [compat]
 AbstractGPs = "0.5.18"
+AllocCheck = "0.2"
 Aqua = "0.8"
 GaussianMixtures = "0.3.13"
 JET = "0.9, 0.10, 0.12, 0.13"

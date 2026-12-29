@@ -100,66 +100,44 @@ function Base.getproperty(k::Kriging, s::Symbol)
     return getfield(k, s)
 end
 
+@inline function _kriging_coord_dist(dx, pl)
+    if pl == 2 && dx isa AbstractFloat && pl isa Real
+        T = promote_type(typeof(dx), typeof(pl))
+        d = T(dx)
+        return d * d
+    end
+    return abs(dx)^pl
+end
+
+@inline function _kriging_corr_entry(val, xi, theta, p, d)
+    if d == 1
+        return exp(-theta[1] * _kriging_coord_dist(val[1] - xi[1], p[1]))
+    end
+    s = theta[1] * _kriging_coord_dist(val[1] - xi[1], p[1])
+    @inbounds for l in 2:d
+        s += theta[l] * _kriging_coord_dist(val[l] - xi[l], p[l])
+    end
+    return exp(-s)
+end
+
 # Correlation between `val` and each sample. Scalar samples index as length-1
 # containers (`(5.0)[1] === 5.0`), so one implementation serves both the scalar
 # and the multidimensional case.
 function _kriging_r(k::Kriging, val)
     x, theta, p = k.x, k.theta, k.p
     d = length(x[1])
-    if d == 1
-        v1 = val[1]
-        th1 = theta[1]
-        p1 = p[1]
-        if p1 == 2
-            return [exp(-th1 * (v1 - x[i][1])^2) for i in eachindex(x)]
-        end
-        return [exp(-th1 * abs(v1 - x[i][1])^p1) for i in eachindex(x)]
-    end
-    return [
-        exp(
-            -sum(
-                begin
-                    dx = val[l] - x[i][l]
-                    pl = p[l]
-                    theta[l] * (pl == 2 ? dx * dx : abs(dx)^pl)
-                end for l in 1:d
-            )
-        )
-            for i in eachindex(x)
-    ]
+    return [_kriging_corr_entry(val, x[i], theta, p, d) for i in eachindex(x)]
 end
 
 # Evaluate `k.mu + dot(r(val), k.b)` without allocating the correlation vector.
 function _kriging_predict(k::Kriging, val)
     x, b, theta, p = k.x, k.b, k.theta, k.p
+    isempty(x) && return k.mu
     d = length(x[1])
-    T = float(promote_type(eltype(val), eltype(first(x)), eltype(theta), eltype(p), eltype(b)))
-    acc = zero(T)
-    if d == 1
-        v1 = val[1]
-        th1 = theta[1]
-        p1 = p[1]
-        if p1 == 2
-            @inbounds for i in eachindex(x, b)
-                dx = v1 - x[i][1]
-                acc += exp(-th1 * (dx * dx)) * b[i]
-            end
-        else
-            @inbounds for i in eachindex(x, b)
-                acc += exp(-th1 * abs(v1 - x[i][1])^p1) * b[i]
-            end
-        end
-    else
-        @inbounds for i in eachindex(x, b)
-            xi = x[i]
-            s = zero(T)
-            for l in 1:d
-                pl = p[l]
-                dx = val[l] - xi[l]
-                s += theta[l] * (pl == 2 ? dx * dx : abs(dx)^pl)
-            end
-            acc += exp(-s) * b[i]
-        end
+    i1 = firstindex(x)
+    acc = _kriging_corr_entry(val, x[i1], theta, p, d) * b[i1]
+    @inbounds for i in (i1 + 1):lastindex(x)
+        acc += _kriging_corr_entry(val, x[i], theta, p, d) * b[i]
     end
     return k.mu + acc
 end
