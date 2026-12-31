@@ -58,131 +58,95 @@ function InverseDistanceSurrogate(x, y, lb, ub; p::Number = 1.0)
     return InverseDistanceSurrogate(x, y, lb, ub, p)
 end
 
-@inline _is_fast_float_coords(::T) where {T <: AbstractFloat} = isconcretetype(T)
-@inline _is_fast_float_coords(::Tuple{T, Vararg{T}}) where {T <: AbstractFloat} =
-    isconcretetype(T)
-@inline _is_fast_float_coords(::Vector{T}) where {T <: AbstractFloat} = isconcretetype(T)
-@inline _is_fast_float_coords(a::AbstractArray{T}) where {T <: AbstractFloat} =
-    isconcretetype(T) && axes(a) == (Base.OneTo(length(a)),)
-@inline _is_fast_float_coords(_) = false
+const _InverseDistanceCoords = Union{AbstractFloat, Tuple{AbstractFloat, Vararg{AbstractFloat}}, AbstractVector{<:AbstractFloat}}
 
-@noinline function _invdist_dim_mismatch(lp, lx)
-    throw(DimensionMismatch(lazy"Coordinate length $lp does not match sample length $lx"))
+@inline function _invdist_norm(point::_InverseDistanceCoords, xi::_InverseDistanceCoords)
+    if isconcretetype(eltype(point)) && isconcretetype(eltype(xi)) &&
+            firstindex(point) == firstindex(xi) == 1
+        d = length(xi)
+        length(point) == d || _invdist_dim_mismatch()
+        d == 0 && return norm(point .- xi)
+        dx = point[1] - xi[1]
+        d == 1 && return abs(dx)
+        squared = abs2(_widen_accum(dx))
+        @inbounds for j in 2:d
+            squared += abs2(_widen_accum(point[j] - xi[j]))
+        end
+        isfinite(squared) && squared >= floatmin(typeof(squared)) && return oftype(dx, sqrt(squared))
+        distance = abs(_widen_accum(dx))
+        @inbounds for j in 2:d
+            distance = hypot(distance, _widen_accum(point[j] - xi[j]))
+        end
+        return oftype(dx, distance)
+    end
+    return norm(point .- xi)
 end
+
+@noinline _invdist_dim_mismatch() = throw(DimensionMismatch("Coordinate lengths must match"))
+@inline _invdist_norm(point::AbstractFloat, xi::AbstractFloat) = norm(point - xi)
+@inline _invdist_norm(point, xi) = norm(point .- xi)
 
 @inline _widen_accum(x::Float16) = Float32(x)
 @inline _widen_accum(x) = x
-
-@inline _widen_hit(x::Float16) = Float32(x)
 @inline _widen_hit(x::Union{Int8, Int16, Int32}) = Int64(x)
 @inline _widen_hit(x::Union{UInt8, UInt16, UInt32}) = UInt64(x)
-@inline _widen_hit(x) = x
-
-@inline _is_well_scaled_sq(s::AbstractFloat) = isfinite(s) && s >= floatmin(typeof(s))
-@inline _is_well_scaled_sq(s) = isfinite(s) && s > zero(s)
-
-@inline function _invdist_norm_scaled(point, xi, d)
-    m = abs(_widen_accum(point[1] - xi[1]))
-    @inbounds for j in 2:d
-        aj = abs(_widen_accum(point[j] - xi[j]))
-        if aj > m
-            m = aj
-        end
-    end
-    if m == 0 || !isfinite(m)
-        return m
-    end
-    s = abs2(_widen_accum(point[1] - xi[1]) / m)
-    @inbounds for j in 2:d
-        s += abs2(_widen_accum(point[j] - xi[j]) / m)
-    end
-    return m * sqrt(s)
-end
-
-@inline function _invdist_norm(point, xi)
-    if !(_is_fast_float_coords(point) && _is_fast_float_coords(xi))
-        return norm(point .- xi)
-    end
-    d = length(xi)
-    length(point) == d || _invdist_dim_mismatch(length(point), d)
-    if d == 1
-        return abs(point[1] - xi[1])
-    end
-    dx1_raw = point[1] - xi[1]
-    T_out = typeof(dx1_raw)
-    dx1 = _widen_accum(dx1_raw)
-    s = abs2(dx1)
-    @inbounds for j in 2:d
-        dx = _widen_accum(point[j] - xi[j])
-        s += abs2(dx)
-    end
-    if _is_well_scaled_sq(s)
-        return T_out(sqrt(s))
-    end
-    return T_out(_invdist_norm_scaled(point, xi, d))
-end
+@inline _widen_hit(x) = _widen_accum(x)
 
 function _invdist_eval_generic(x, y, point, p)
     d = [_invdist_norm(point, x[i]) for i in eachindex(x)]
     d_min = minimum(d)
-    if !isfinite(d_min^(-p))
-        hits = findall(dᵢ -> !isfinite(dᵢ^(-p)), d)
-        return sum(y[i] for i in hits) / length(hits)
-    end
-    w = [(d[i] / d_min)^(-p) for i in eachindex(d)]
-    return sum(w[i] * y[i] for i in eachindex(w)) / sum(w)
-end
-
-function _invdist_eval(x, y::AbstractVector{T}, point, p) where {T <: Number}
-    if !isconcretetype(T)
-        return _invdist_eval_generic(x, y, point, p)
-    end
-    d_min = _invdist_norm(point, first(x))
-    @inbounds for i in (firstindex(x) + 1):lastindex(x)
-        d_min = min(d_min, _invdist_norm(point, x[i]))
-    end
     # A query on a sample point returns that response, averaged over ties,
     # instead of Inf / Inf. Tested through the weight rather than `d_min == 0`
     # because `norm` of a zero vector of duals is NaN, and a dual carrying a
     # nonzero derivative is not equal to zero.
     if !isfinite(d_min^(-p))
-        y1 = first(y)
-        T_ret = typeof(y1 / 1)
-        acc = zero(_widen_hit(y1))
-        hits = 0
-        @inbounds for i in eachindex(x, y)
-            if !isfinite(_invdist_norm(point, x[i])^(-p))
-                acc += _widen_hit(y[i])
-                hits += 1
-            end
-        end
-        return T_ret(acc / hits)
+        hits = findall(dᵢ -> !isfinite(dᵢ^(-p)), d)
+        return sum(y[i] for i in hits) / length(hits)
     end
     # (d / d_min)^(-p) is the same convex combination as d^(-p) with the
     # largest weight pinned at one, so nothing overflows or underflows.
-    w1 = (_invdist_norm(point, first(x)) / d_min)^(-p)
-    num1 = w1 * first(y)
-    T_out = typeof(num1 / w1)
-    num = _widen_accum(num1)
-    den = _widen_accum(w1)
-    @inbounds for i in (firstindex(x) + 1):lastindex(x)
-        w = (_invdist_norm(point, x[i]) / d_min)^(-p)
-        num += _widen_accum(w * y[i])
-        den += _widen_accum(w)
-    end
-    return T_out(num / den)
+    w = (d ./ d_min) .^ (-p)
+    return sum(w[i] * y[i] for i in eachindex(w)) / sum(w)
 end
 
-function _invdist_eval(x, y, point, p)
-    return _invdist_eval_generic(x, y, point, p)
+function _invdist_eval(x, y::AbstractVector{T}, point, p) where {T <: Number}
+    isconcretetype(T) || return _invdist_eval_generic(x, y, point, p)
+    d_min = _invdist_norm(point, first(x))
+    @inbounds for i in (firstindex(x) + 1):lastindex(x)
+        d_min = min(d_min, _invdist_norm(point, x[i]))
+    end
+    # Keep the hit check in weight space for dual numbers at sample points.
+    if !isfinite(d_min^(-p))
+        total = zero(_widen_hit(first(y)))
+        hits = 0
+        for i in eachindex(x, y)
+            if !isfinite(_invdist_norm(point, x[i])^(-p))
+                total += _widen_hit(y[i])
+                hits += 1
+            end
+        end
+        return typeof(first(y) / 1)(total / hits)
+    end
+    w = (_invdist_norm(point, first(x)) / d_min)^(-p)
+    num, den = _widen_accum(w * first(y)), _widen_accum(w)
+    for i in (firstindex(x) + 1):lastindex(x)
+        wi = (_invdist_norm(point, x[i]) / d_min)^(-p)
+        num += _widen_accum(wi * y[i])
+        den += _widen_accum(wi)
+    end
+    return typeof((w * first(y)) / w)(num / den)
 end
+
+_invdist_eval(x, y, point, p) = _invdist_eval_generic(x, y, point, p)
 
 function (inverSurr::InverseDistanceSurrogate)(val)
     _check_dimension(inverSurr, val)
     # A row-matrix query would broadcast into a d x d outer difference.
     point = _as_point(val)
     # Keep the mutable surrogate out of the closures differentiated by Zygote.
-    return _invdist_eval(inverSurr.x, inverSurr.y, point, inverSurr.p)
+    x, y = inverSurr.x, inverSurr.y
+    p = inverSurr.p
+    return _invdist_eval(x, y, point, p)
 end
 
 function SurrogatesBase.update!(inverSurr::InverseDistanceSurrogate, x_new, y_new)
