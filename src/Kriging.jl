@@ -197,8 +197,7 @@ const _KRIGING_KAPPA_MAX = 1.0e12
 #
 # Only defined for BLAS element types; for generic ones the criterion is skipped
 # and the factorization below escalates instead. Overwrites `work`.
-function _kriging_nugget!(work, ::Type{T}) where {T <: Union{Float32, Float64}}
-    S = Symmetric(work, :U)
+function _kriging_nugget_with(eigvals_fn, S, ::Type{T}) where {T <: Union{Float32, Float64}}
     # At the matrix' own precision, so a Float64 literal does not promote a
     # Float32 solve through `R + Diagonal(nugget)`.
     κ = T(_KRIGING_KAPPA_MAX)
@@ -206,7 +205,7 @@ function _kriging_nugget!(work, ::Type{T}) where {T <: Union{Float32, Float64}}
     # makes thousands. It can fail to converge as an extreme scale drives R to
     # the all-ones limit, leaving the escalation below to size the nugget.
     λdiff = try
-        λ = eigvals!(S)
+        λ = eigvals_fn(S)
         λ[end] - κ * λ[1]
     catch e
         e isa LAPACKException || rethrow()
@@ -214,7 +213,9 @@ function _kriging_nugget!(work, ::Type{T}) where {T <: Union{Float32, Float64}}
     end
     return λdiff ≥ 0 ? λdiff / (κ - 1) : zero(λdiff)
 end
-_kriging_nugget!(work, ::Type) = zero(eltype(work))
+_kriging_nugget_with(eigvals_fn, S, ::Type) = zero(eltype(S))
+
+_kriging_nugget!(work, ::Type{T}) where {T} = _kriging_nugget_with(eigvals!, Symmetric(work, :U), T)
 
 # Factorize the regularized correlation matrix in-place using `work` as scratch
 # space, escalating the nugget if round-off leaves it marginally indefinite.
@@ -246,21 +247,7 @@ end
 # and `_try_kriging_factorize!` helpers above.
 function _kriging_nugget(R, ::Type{T}) where {T <: Union{Float32, Float64}}
     all(isfinite, R) || return zero(T)
-    S = Symmetric(R)
-    # At the matrix' own precision, so a Float64 literal does not promote a
-    # Float32 solve through `R + Diagonal(nugget)`.
-    κ = T(_KRIGING_KAPPA_MAX)
-    # One eigensolve: this dominates a likelihood evaluation, and the search
-    # makes thousands. It can fail to converge as an extreme scale drives R to
-    # the all-ones limit, leaving the escalation below to size the nugget.
-    λdiff = try
-        λ = eigvals(S)
-        λ[end] - κ * λ[1]
-    catch e
-        e isa LAPACKException || rethrow()
-        return zero(T)
-    end
-    return λdiff ≥ 0 ? λdiff / (κ - 1) : zero(λdiff)
+    return _kriging_nugget_with(eigvals, Symmetric(R), T)
 end
 _kriging_nugget(R, ::Type) = zero(eltype(R))
 
@@ -518,15 +505,38 @@ function _kriging_loglik(x, y, p, theta)
     return -n / 2 * log(sigma) - logdet(F) / 2
 end
 
+const _KrigingFastReal = Union{
+    Float16, Float32, Float64, BigFloat,
+    Int8, Int16, Int32, Int64, Int128,
+    UInt8, UInt16, UInt32, UInt64, UInt128,
+}
+
+# Only use the preallocated real workspace when input container and element types
+# guarantee a concrete real promotion matching the allocating kernel:
+# - excludes abstract/untyped containers (e.g. Any, Vector{Any}, custom points)
+# - excludes complex coordinates (allocating kernel takes abs(dx), yielding real R)
+# - excludes exact exponent types such as BigInt and Rational{BigInt} whose
+#   promotion widens Float64 to BigFloat even though abs(dx)^big(2) stays Float64
+function _can_use_kriging_workspace(x, y, p)
+    Tx_pt = eltype(x)
+    Tx = eltype(first(x))
+    Tp = eltype(p)
+    Ty = eltype(y)
+    return isconcretetype(Tx_pt) &&
+        isconcretetype(Tx) && Tx <: _KrigingFastReal &&
+        isconcretetype(Tp) && Tp <: _KrigingFastReal &&
+        isconcretetype(Ty) && Ty <: _KrigingFastReal
+end
+
 # Fit the correlation scale by maximum likelihood; see `_fit_theta`.
 function _fit_kriging_theta(x, y, p, theta0; kwargs...)
+    if !_can_use_kriging_workspace(x, y, p)
+        return _fit_theta(theta -> _kriging_loglik(x, y, p, theta), theta0; kwargs...)
+    end
     n = length(x)
     # `_fit_theta` evaluates in Float64 (or wider if the design is, e.g., BigFloat).
     T = float(promote_type(eltype(first(x)), eltype(p), Float64))
     Ty = float(promote_type(T, eltype(y)))
-    if !isconcretetype(T) || !isconcretetype(Ty)
-        return _fit_theta(theta -> _kriging_loglik(x, y, p, theta), theta0; kwargs...)
-    end
     D = _kriging_pairwise_powers(x, p, T)
     R = zeros(T, n, n)
     work = zeros(T, n, n)

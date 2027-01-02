@@ -523,6 +523,8 @@ end
     # Int64 distances with floating-point p=2.0 must not wrap in integer arithmetic.
     xi = [0, 10^10, 2 * 10^10]
     yi = [0.0, 1.0, 0.0]
+    D_int = Surrogates._kriging_pairwise_powers(xi, 2.0, Float64)
+    @test vec(D_int) ≈ [1.0e20, 4.0e20, 1.0e20]
     Ri = Surrogates._kriging_correlation(xi, 2.0, 1.0e-20)
     @test Ri[1, 2] ≈ exp(-1.0)
     ki_fixed = Kriging(xi, yi, 0, 2 * 10^10; p = 2.0, theta = 1.0e-20)
@@ -561,6 +563,75 @@ end
         @test isfinite(k_mix((0.5f-8, 0.0)))
         @test isfinite(std_error_at_point(k_mix, (0.5f-8, 0.0)))
     end
+
+    # Allocating and in-place nugget criteria select the same shift for
+    # well-conditioned and regularized correlation matrices.
+    for th_chk in (t_a, t_ns)
+        R_chk = Surrogates._kriging_correlation(x2, p2, th_chk)
+        w_chk = copy(R_chk)
+        @test Surrogates._kriging_nugget!(w_chk, Float64) == Surrogates._kriging_nugget(R_chk, Float64)
+    end
+end
+
+struct ExternalIndexablePoint
+    a::Float64
+    b::Float64
+end
+Base.length(::ExternalIndexablePoint) = 2
+Base.keys(::ExternalIndexablePoint) = 1:2
+Base.getindex(pt::ExternalIndexablePoint, i::Int) = i == 1 ? pt.a : pt.b
+
+@testset "Review round 2 regressions: exact exponents, abstract inputs, complex coordinates" begin
+    # Exact exponents (big(2), big(2)//1) must use the same Float64 regularized
+    # likelihood as p = 2.0 rather than widening the workspace to BigFloat.
+    x_reg = collect(range(0.0, 1.0; length = 96))
+    y_reg = sin.(10 .* x_reg)
+    k_f64 = Kriging(x_reg, y_reg, 0.0, 1.0; p = 2.0, theta = 0.8, optimize_theta = true, n_start = 0, maxiters = 4)
+    ll_f64 = Surrogates._kriging_loglik(x_reg, y_reg, 2.0, k_f64.theta)
+    for p_exact in (big(2), big(2) // 1)
+        k_ex = Kriging(x_reg, y_reg, 0.0, 1.0; p = p_exact, theta = 0.8, optimize_theta = true, n_start = 0, maxiters = 4)
+        @test k_ex.theta ≈ k_f64.theta rtol = 1.0e-10
+        @test Surrogates._kriging_loglik(x_reg, y_reg, 2.0, k_ex.theta) ≈ ll_f64 rtol = 1.0e-10
+        rmse = sqrt(sum(abs2, k_ex.(x_reg) .- y_reg) / length(x_reg))
+        @test rmse < 1.0e-6
+    end
+
+    # Abstract containers (Any exponents, Vector{Any} points, external indexable points)
+    # must route cleanly to the allocating likelihood without calling float(Any).
+    z = [0.0, 0.6, 1.4, 2.0]
+    x_tup = [(t, t^2) for t in z]
+    x_any = [Any[t, t^2] for t in z]
+    x_ext = [ExternalIndexablePoint(t, t^2) for t in z]
+    y_abs = [0.2, 0.7, -0.4, 0.1]
+    q = (0.8, 0.6)
+    q_ext = ExternalIndexablePoint(0.8, 0.6)
+    k_ctrl = Kriging(x_tup, y_abs, [0.0, 0.0], [2.0, 4.0]; p = [1.5, 1.8], theta = [0.4, 0.6], optimize_theta = true, n_start = 0, maxiters = 25)
+    k_pany = Kriging(x_tup, y_abs, [0.0, 0.0], [2.0, 4.0]; p = Any[1.5, 1.8], theta = [0.4, 0.6], optimize_theta = true, n_start = 0, maxiters = 25)
+    k_pany_auto = Kriging(x_tup, y_abs, [0.0, 0.0], [2.0, 4.0]; p = Any[1.5, 1.8], optimize_theta = true, n_start = 0, maxiters = 25)
+    k_xany = Kriging(x_any, y_abs, [0.0, 0.0], [2.0, 4.0]; p = [1.5, 1.8], theta = [0.4, 0.6], optimize_theta = true, n_start = 0, maxiters = 25)
+    k_xext = Kriging(x_ext, y_abs, [0.0, 0.0], [2.0, 4.0]; p = [1.5, 1.8], theta = [0.4, 0.6], optimize_theta = true, n_start = 0, maxiters = 25)
+    for (k_case, q_case) in ((k_pany, q), (k_xany, q), (k_xext, q_ext))
+        @test k_case(q_case) ≈ k_ctrl(q) rtol = 1.0e-10
+        @test std_error_at_point(k_case, q_case) ≈ std_error_at_point(k_ctrl, q) rtol = 1.0e-10
+    end
+    @test isfinite(k_pany_auto(q))
+    @test isfinite(std_error_at_point(k_pany_auto, q))
+
+    # Complex coordinates must keep the magnitude-based likelihood real.
+    xr = [0.0, 0.6, 1.4, 2.0]
+    xc = complex.(xr)
+    yc = [0.2, 0.7, -0.4, 0.1]
+    kr = Kriging(xr, yc, 0.0, 2.0; p = 1.5, theta = 0.4, optimize_theta = true, n_start = 0, maxiters = 25)
+    kc = Kriging(xc, yc, 0.0, 2.0; p = 1.5, theta = 0.4, optimize_theta = true, n_start = 0, maxiters = 25)
+    @test kc.theta ≈ kr.theta rtol = 1.0e-10
+    @test kc(0.8 + 0.0im) ≈ kr(0.8) rtol = 1.0e-10
+    @test std_error_at_point(kc, 0.8 + 0.0im) ≈ std_error_at_point(kr, 0.8) rtol = 1.0e-10
+
+    xc_im = [0.0 + 0.1im, 0.6 - 0.2im, 1.4 + 0.3im, 2.0 - 0.1im]
+    kc_im = Kriging(xc_im, yc, 0.0, 2.0; p = 1.5, theta = 0.4, optimize_theta = true, n_start = 0, maxiters = 25)
+    @test isfinite(kc_im.theta)
+    @test isfinite(kc_im(0.8 + 0.05im))
+    @test isfinite(std_error_at_point(kc_im, 0.8 + 0.05im))
 end
 
 function kriging_prediction_allocation(k, val)
