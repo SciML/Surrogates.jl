@@ -74,3 +74,19 @@ run_qa(
     @test isempty(AllocCheck.check_allocs(s2, (Tuple{Float64, Float64},)))
     @test isempty(AllocCheck.check_allocs(s2, (Vector{Float64},)))
 end
+
+@testset "JET inference and AllocCheck on Kriging prediction and std_error_at_point" begin
+    x1 = [0.2, 1.1, 2.5, 3.8]
+    y1 = sin.(x1)
+    k1 = Kriging(x1, y1, 0.0, 4.0; p = 2.0, theta = 0.4)
+    JET.@test_opt target_modules = (Surrogates,) k1(1.7)
+    JET.@test_opt target_modules = (Surrogates,) std_error_at_point(k1, 1.7)
+    @test isempty(AllocCheck.check_allocs(k1, (Float64,)))
+
+    x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+    y2 = [1.0, 2.0, 3.0, 4.0]
+    k2 = Kriging(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = [2.0, 2.0], theta = [0.3, 0.7])
+    JET.@test_opt target_modules = (Surrogates,) k2((1.5, 1.0))
+    JET.@test_opt target_modules = (Surrogates,) std_error_at_point(k2, (1.5, 1.0))
+    @test isempty(AllocCheck.check_allocs(k2, (Tuple{Float64, Float64},)))
+end

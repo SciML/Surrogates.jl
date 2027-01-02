@@ -1,6 +1,6 @@
 module SurrogatesLuxExt
 
-using Lux: AutoZygote, Chain, Dense, MSELoss, StatefulLuxLayer, Training, relu
+using Lux: AutoZygote, Chain, Dense, LuxCore, MSELoss, StatefulLuxLayer, Training, relu
 using Random: default_rng
 using Statistics: mean, std
 using Surrogates: NeuralSurrogate, Surrogates
@@ -25,10 +25,10 @@ end
 
 # The network with freshly initialized parameters, bundled into a callable.
 #
-# `Lux.setup` returns `Float32` parameters, which would silently round `Float64`
+# `LuxCore.setup` returns `Float32` parameters, which would silently round `Float64`
 # samples and responses, so data beyond single precision gets `Float64` ones.
 function _initialize(model, ::Type{T}) where {T}
-    ps, st = Lux.setup(default_rng(), model)
+    ps, st = LuxCore.setup(default_rng(), model)
     convert_precision = T <: Union{Float16, Float32} ? identity : Lux.f64
     return StatefulLuxLayer(model, convert_precision(ps), convert_precision(st))
 end
@@ -41,11 +41,11 @@ function _train(loss, network, opt, n_epochs)
         value = loss(net)
         return value, net.st, (;)
     end
-    state = Training.TrainState(network.model, network.ps, Lux.trainmode(network.st), opt)
+    state = Training.TrainState(network.model, network.ps, LuxCore.trainmode(network.st), opt)
     for _ in 1:n_epochs
         _, _, _, state = Training.single_train_step!(AutoZygote(), objective, nothing, state)
     end
-    return StatefulLuxLayer(state.model, state.parameters, Lux.testmode(state.states))
+    return StatefulLuxLayer(state.model, state.parameters, LuxCore.testmode(state.states))
 end
 
 """

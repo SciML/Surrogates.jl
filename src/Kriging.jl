@@ -100,16 +100,39 @@ function Base.getproperty(k::Kriging, s::Symbol)
     return getfield(k, s)
 end
 
+@inline function _kriging_corr_entry(val, xi, theta, p, d)
+    if d == 1
+        return exp(-theta[1] * abs(val[1] - xi[1])^p[1])
+    end
+    s = theta[1] * abs(val[1] - xi[1])^p[1]
+    for l in 2:d
+        s += theta[l] * abs(val[l] - xi[l])^p[l]
+    end
+    return exp(-s)
+end
+
 # Correlation between `val` and each sample. Scalar samples index as length-1
 # containers (`(5.0)[1] === 5.0`), so one implementation serves both the scalar
 # and the multidimensional case.
 function _kriging_r(k::Kriging, val)
     x, theta, p = k.x, k.theta, k.p
     d = length(x[1])
-    return [
-        exp(-sum(theta[l] * abs(val[l] - x[i][l])^p[l] for l in 1:d))
-            for i in eachindex(x)
-    ]
+    return [_kriging_corr_entry(val, x[i], theta, p, d) for i in eachindex(x)]
+end
+
+# Evaluate `k.mu + dot(r(val), k.b)` without allocating the correlation vector.
+function _kriging_predict(k::Kriging, val)
+    x, b, theta, p = k.x, k.b, k.theta, k.p
+    isempty(x) && return k.mu
+    d = length(x[1])
+    i1 = firstindex(x)
+    acc = _kriging_corr_entry(val, x[i1], theta, p, d) * b[i1]
+    for i in (i1 + 1):lastindex(x)
+        xi = @inbounds x[i]
+        bi = @inbounds b[i]
+        acc += _kriging_corr_entry(val, xi, theta, p, d) * bi
+    end
+    return k.mu + acc
 end
 
 """
@@ -117,10 +140,10 @@ Gives the current estimate for 'val' with respect to the Kriging object k.
 """
 function (k::Kriging)(val)
     _check_dimension(k, val)
-    return k.mu + dot(_kriging_r(k, val), k.b)
+    return _kriging_predict(k, val)
 end
 
-(k::Kriging)(val::Number) = (_check_dimension(k, val); k.mu + dot(_kriging_r(k, val), k.b))
+(k::Kriging)(val::Number) = (_check_dimension(k, val); _kriging_predict(k, val))
 
 # Ordinary kriging: the trend basis is 𝟙 over every observation. Jones (2001)
 # eq. (5); see `_blup_std_error`.
