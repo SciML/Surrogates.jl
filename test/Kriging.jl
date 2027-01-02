@@ -431,6 +431,210 @@ end
     @test isfinite(Kriging([1.0], [2.0], 0.0, 2.0).theta)
 end
 
+@testset "in-place MLE helpers match direct correlation and GLS" begin
+    x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+    y2 = [sin(p[1]) + cos(p[2]) for p in x2]
+    for p in ([2.0, 2.0], [1.5, 1.8])
+        theta = [0.3, 0.7]
+        R_ref = Surrogates._kriging_correlation(x2, p, theta)
+        D = Surrogates._kriging_pairwise_powers(x2, p, Float64)
+        R_buf = Matrix{Float64}(undef, length(x2), length(x2))
+        s = Vector{Float64}(undef, size(D, 1))
+        @test Surrogates._fill_kriging_correlation!(R_buf, D, s, theta)
+        @test Matrix(Symmetric(R_buf, :U)) ≈ R_ref
+        @test !Surrogates._fill_kriging_correlation!(R_buf, D, s, [Inf, 0.5])
+
+        F = Surrogates._try_kriging_factorize(R_ref)
+        _, _, sigma_ref = Surrogates._kriging_gls(F, y2, length(y2))
+        u = Vector{Float64}(undef, length(y2))
+        v = Vector{Float64}(undef, length(y2))
+        @test Surrogates._kriging_gls_sigma!(F, y2, u, v) ≈ sigma_ref
+    end
+
+    x1 = Float32[0.2, 1.1, 2.5, 3.8]
+    y1 = sin.(x1)
+    R1 = Surrogates._kriging_correlation(x1, 2.0f0, 0.4f0)
+    @test eltype(R1) == Float32
+    @test R1 ≈ [exp(-0.4f0 * (x1[i] - x1[j])^2) for i in 1:4, j in 1:4]
+end
+
+@testset "MLE workspace reuse and Review round 1 regressions" begin
+    # Single workspace reused across distinct, invalid, near-singular, and repeated candidates.
+    x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+    y2 = [sin(pt[1]) + cos(pt[2]) for pt in x2]
+    p2 = [1.5, 1.8]
+    n2 = length(x2)
+    x2_orig = deepcopy(x2)
+    y2_orig = copy(y2)
+    D = Surrogates._kriging_pairwise_powers(x2, p2, Float64)
+    D_orig = copy(D)
+    R_buf = Matrix{Float64}(undef, n2, n2)
+    work = Matrix{Float64}(undef, n2, n2)
+    s = Vector{Float64}(undef, size(D, 1))
+    u = Vector{Float64}(undef, n2)
+    v = Vector{Float64}(undef, n2)
+    one_vec = ones(n2)
+
+    function eval_ws(theta)
+        Surrogates._fill_kriging_correlation!(R_buf, D, s, theta) || return -Inf
+        F = Surrogates._try_kriging_factorize!(R_buf, work)
+        F === nothing && return -Inf
+        sigma = Surrogates._kriging_gls_sigma!(F, y2, u, v)
+        (isfinite(sigma) && sigma > 0) || return -Inf
+        return -n2 / 2 * log(sigma) - logdet(F) / 2
+    end
+
+    function indep_loglik(theta)
+        R = [exp(-sum(theta[l] * abs(x2[i][l] - x2[j][l])^p2[l] for l in 1:2)) for i in 1:n2, j in 1:n2]
+        F = Surrogates._try_kriging_factorize(R)
+        mu = dot(one_vec, F \ y2) / dot(one_vec, F \ one_vec)
+        r = y2 - mu * one_vec
+        sigma = dot(r, F \ r) / n2
+        return -n2 / 2 * log(sigma) - logdet(F) / 2
+    end
+
+    t_a = [0.3, 0.7]
+    t_b = [1.1, 0.25]
+    @test eval_ws(t_a) ≈ indep_loglik(t_a)
+    @test eval_ws(t_b) ≈ indep_loglik(t_b)
+    @test eval_ws([Inf, 0.5]) == -Inf
+    @test eval_ws(t_b) ≈ indep_loglik(t_b)
+    # Near-singular candidate compared against fresh factorization with the same nugget criterion.
+    t_ns = [1.0e-12, 1.0e-12]
+    @test eval_ws(t_ns) ≈ Surrogates._kriging_loglik(x2, y2, p2, t_ns)
+    # Repeating first candidate matches without stale state.
+    @test eval_ws(t_a) ≈ indep_loglik(t_a)
+    @test x2 == x2_orig
+    @test y2 == y2_orig
+    @test D == D_orig
+
+    # Lower-triangle NaN sentinels in R are ignored and left intact by _try_kriging_factorize!.
+    R_sent = Surrogates._kriging_correlation(x2, p2, t_a)
+    for j in 1:n2, i in (j + 1):n2
+        R_sent[i, j] = NaN
+    end
+    R_sent_orig = copy(R_sent)
+    F_sent = Surrogates._try_kriging_factorize!(R_sent, work)
+    F_ref = Surrogates._try_kriging_factorize(Surrogates._kriging_correlation(x2, p2, t_a))
+    @test F_sent !== nothing
+    @test logdet(F_sent) ≈ logdet(F_ref)
+    @test isequal(R_sent, R_sent_orig)
+
+    # Int64 distances with floating-point p=2.0 must not wrap in integer arithmetic.
+    step_i64 = Int64(10)^10
+    xi = Int64[0, step_i64, 2 * step_i64]
+    yi = [0.0, 1.0, 0.0]
+    D_int = Surrogates._kriging_pairwise_powers(xi, 2.0, Float64)
+    @test vec(D_int) ≈ [1.0e20, 4.0e20, 1.0e20]
+    Ri = Surrogates._kriging_correlation(xi, 2.0, 1.0e-20)
+    @test Ri[1, 2] ≈ exp(-1.0)
+    ki_fixed = Kriging(xi, yi, Int64(0), 2 * step_i64; p = 2.0, theta = 1.0e-20)
+    @test ki_fixed(step_i64) ≈ 1.0 atol = 1.0e-12
+    ki_fit = Kriging(xi, yi, Int64(0), 2 * step_i64; p = 2.0, optimize_theta = true, n_start = 0, maxiters = 35)
+    kf_fit = Kriging(Float64.(xi), yi, 0.0, 2.0e10; p = 2.0, optimize_theta = true, n_start = 0, maxiters = 35)
+    @test ki_fit(step_i64) ≈ 1.0 atol = 1.0e-10
+    @test ki_fit(step_i64) ≈ kf_fit(1.0e10) atol = 1.0e-10
+
+    # Ragged training points must throw BoundsError for both fixed and fitted theta.
+    x_ragged = [[0.0, 0.0], [1.0], [0.3, 1.0]]
+    y_ragged = [0.0, 1.0, 0.0]
+    for opt in (false, true)
+        @test_throws BoundsError Kriging(
+            x_ragged, y_ragged, [0.0, 0.0], [1.0, 1.0];
+            p = [2.0, 2.0], theta = [0.4, 0.3], optimize_theta = opt,
+            n_start = 0, maxiters = 2,
+        )
+    end
+    k_rect = Kriging(
+        [[0.0, 0.0], [1.0, 0.0], [0.3, 1.0]], y_ragged, [0.0, 0.0], [1.0, 1.0];
+        p = [2.0, 2.0], theta = [0.4, 0.3], optimize_theta = false,
+    )
+    @test isfinite(k_rect((0.5, 0.5)))
+
+    # Mixed Float32/Float64 tuple designs must retain concrete Float64 correlation/factor storage.
+    x_mix = [(0.0f0, 0.0), (1.0f-8, 0.0), (2.0f-8, 0.0)]
+    y_mix = [0.0, 1.0, 0.0]
+    for opt in (false, true)
+        k_mix = Kriging(
+            x_mix, y_mix, [0.0, 0.0], [1.0, 1.0];
+            p = [2.0, 2.0], theta = [0.4, 0.3], optimize_theta = opt,
+            n_start = 0, maxiters = 2,
+        )
+        @test eltype(k_mix.R_fact) == Float64
+        @test isfinite(k_mix((0.5f-8, 0.0)))
+        @test isfinite(std_error_at_point(k_mix, (0.5f-8, 0.0)))
+    end
+
+    # Allocating and in-place nugget criteria select the same shift for
+    # well-conditioned and regularized correlation matrices.
+    for th_chk in (t_a, t_ns)
+        R_chk = Surrogates._kriging_correlation(x2, p2, th_chk)
+        w_chk = copy(R_chk)
+        @test Surrogates._kriging_nugget!(w_chk, Float64) == Surrogates._kriging_nugget(R_chk, Float64)
+    end
+end
+
+struct ExternalIndexablePoint
+    a::Float64
+    b::Float64
+end
+Base.length(::ExternalIndexablePoint) = 2
+Base.keys(::ExternalIndexablePoint) = 1:2
+Base.getindex(pt::ExternalIndexablePoint, i::Int) = i == 1 ? pt.a : pt.b
+
+@testset "Review round 2 regressions: exact exponents, abstract inputs, complex coordinates" begin
+    # Exact exponents (big(2), big(2)//1) must use the same Float64 regularized
+    # likelihood as p = 2.0 rather than widening the workspace to BigFloat.
+    x_reg = collect(range(0.0, 1.0; length = 96))
+    y_reg = sin.(10 .* x_reg)
+    k_f64 = Kriging(x_reg, y_reg, 0.0, 1.0; p = 2.0, theta = 0.8, optimize_theta = true, n_start = 0, maxiters = 4)
+    ll_f64 = Surrogates._kriging_loglik(x_reg, y_reg, 2.0, k_f64.theta)
+    for p_exact in (big(2), big(2) // 1)
+        k_ex = Kriging(x_reg, y_reg, 0.0, 1.0; p = p_exact, theta = 0.8, optimize_theta = true, n_start = 0, maxiters = 4)
+        @test k_ex.theta ≈ k_f64.theta rtol = 1.0e-10
+        @test Surrogates._kriging_loglik(x_reg, y_reg, 2.0, k_ex.theta) ≈ ll_f64 rtol = 1.0e-10
+        rmse = sqrt(sum(abs2, k_ex.(x_reg) .- y_reg) / length(x_reg))
+        @test rmse < 1.0e-6
+    end
+
+    # Abstract containers (Any exponents, Vector{Any} points, external indexable points)
+    # must route cleanly to the allocating likelihood without calling float(Any).
+    z = [0.0, 0.6, 1.4, 2.0]
+    x_tup = [(t, t^2) for t in z]
+    x_any = [Any[t, t^2] for t in z]
+    x_ext = [ExternalIndexablePoint(t, t^2) for t in z]
+    y_abs = [0.2, 0.7, -0.4, 0.1]
+    q = (0.8, 0.6)
+    q_ext = ExternalIndexablePoint(0.8, 0.6)
+    k_ctrl = Kriging(x_tup, y_abs, [0.0, 0.0], [2.0, 4.0]; p = [1.5, 1.8], theta = [0.4, 0.6], optimize_theta = true, n_start = 0, maxiters = 25)
+    k_pany = Kriging(x_tup, y_abs, [0.0, 0.0], [2.0, 4.0]; p = Any[1.5, 1.8], theta = [0.4, 0.6], optimize_theta = true, n_start = 0, maxiters = 25)
+    k_pany_auto = Kriging(x_tup, y_abs, [0.0, 0.0], [2.0, 4.0]; p = Any[1.5, 1.8], optimize_theta = true, n_start = 0, maxiters = 25)
+    k_xany = Kriging(x_any, y_abs, [0.0, 0.0], [2.0, 4.0]; p = [1.5, 1.8], theta = [0.4, 0.6], optimize_theta = true, n_start = 0, maxiters = 25)
+    k_xext = Kriging(x_ext, y_abs, [0.0, 0.0], [2.0, 4.0]; p = [1.5, 1.8], theta = [0.4, 0.6], optimize_theta = true, n_start = 0, maxiters = 25)
+    for (k_case, q_case) in ((k_pany, q), (k_xany, q), (k_xext, q_ext))
+        @test k_case(q_case) ≈ k_ctrl(q) rtol = 1.0e-10
+        @test std_error_at_point(k_case, q_case) ≈ std_error_at_point(k_ctrl, q) rtol = 1.0e-10
+    end
+    @test isfinite(k_pany_auto(q))
+    @test isfinite(std_error_at_point(k_pany_auto, q))
+
+    # Complex coordinates must keep the magnitude-based likelihood real.
+    xr = [0.0, 0.6, 1.4, 2.0]
+    xc = complex.(xr)
+    yc = [0.2, 0.7, -0.4, 0.1]
+    kr = Kriging(xr, yc, 0.0, 2.0; p = 1.5, theta = 0.4, optimize_theta = true, n_start = 0, maxiters = 25)
+    kc = Kriging(xc, yc, 0.0, 2.0; p = 1.5, theta = 0.4, optimize_theta = true, n_start = 0, maxiters = 25)
+    @test kc.theta ≈ kr.theta rtol = 1.0e-10
+    @test kc(0.8 + 0.0im) ≈ kr(0.8) rtol = 1.0e-10
+    @test std_error_at_point(kc, 0.8 + 0.0im) ≈ std_error_at_point(kr, 0.8) rtol = 1.0e-10
+
+    xc_im = [0.0 + 0.1im, 0.6 - 0.2im, 1.4 + 0.3im, 2.0 - 0.1im]
+    kc_im = Kriging(xc_im, yc, 0.0, 2.0; p = 1.5, theta = 0.4, optimize_theta = true, n_start = 0, maxiters = 25)
+    @test isfinite(kc_im.theta)
+    @test isfinite(kc_im(0.8 + 0.05im))
+    @test isfinite(std_error_at_point(kc_im, 0.8 + 0.05im))
+end
+
 function kriging_prediction_allocation(k, val)
     k(val)
     return @allocated k(val)

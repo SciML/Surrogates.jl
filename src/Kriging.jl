@@ -197,9 +197,7 @@ const _KRIGING_KAPPA_MAX = 1.0e12
 #
 # Only defined for BLAS element types; for generic ones the criterion is skipped
 # and the factorization below escalates instead.
-function _kriging_nugget(R, ::Type{T}) where {T <: Union{Float32, Float64}}
-    all(isfinite, R) || return zero(T)
-    S = Symmetric(R)
+function _kriging_nugget_with(eigvals_fn, S, ::Type{T}) where {T <: Union{Float32, Float64}}
     # At the matrix' own precision, so a Float64 literal does not promote a
     # Float32 solve through `R + Diagonal(nugget)`.
     κ = T(_KRIGING_KAPPA_MAX)
@@ -207,13 +205,50 @@ function _kriging_nugget(R, ::Type{T}) where {T <: Union{Float32, Float64}}
     # makes thousands. It can fail to converge as an extreme scale drives R to
     # the all-ones limit, leaving the escalation below to size the nugget.
     λdiff = try
-        λ = eigvals(S)
+        λ = eigvals_fn(S)
         λ[end] - κ * λ[1]
     catch e
         e isa LAPACKException || rethrow()
         return zero(T)
     end
     return λdiff ≥ 0 ? λdiff / (κ - 1) : zero(λdiff)
+end
+_kriging_nugget_with(eigvals_fn, S, ::Type) = zero(eltype(S))
+
+# Overwrites `work`.
+_kriging_nugget!(work, ::Type{T}) where {T} = _kriging_nugget_with(eigvals!, Symmetric(work, :U), T)
+
+# Factorize the regularized correlation matrix in-place using `work` as scratch
+# space, escalating the nugget if round-off leaves it marginally indefinite.
+# Only reads the upper triangle of `R`. Callers must verify `R`'s upper triangle
+# is finite.
+function _try_kriging_factorize!(R, work; condition_nugget = true)
+    n = size(R, 1)
+    T = eltype(R)
+    nugget = if condition_nugget
+        copyto!(UpperTriangular(work), UpperTriangular(R))
+        _kriging_nugget!(work, T)
+    else
+        zero(T)
+    end
+    for _ in 1:8
+        copyto!(UpperTriangular(work), UpperTriangular(R))
+        @inbounds for i in 1:n
+            work[i, i] += nugget
+        end
+        F = cholesky!(Symmetric(work, :U); check = false)
+        issuccess(F) && return F
+        nugget = iszero(nugget) ? n * eps(real(float(T))) : 10 * nugget
+    end
+    return nothing
+end
+
+# Allocating, AD-differentiable nugget and factorization used by the final fit,
+# `_kriging_loglik`, and GEK. The MLE search uses the in-place `_kriging_nugget!`
+# and `_try_kriging_factorize!` helpers above.
+function _kriging_nugget(R, ::Type{T}) where {T <: Union{Float32, Float64}}
+    all(isfinite, R) || return zero(T)
+    return _kriging_nugget_with(eigvals, Symmetric(R), T)
 end
 _kriging_nugget(R, ::Type) = zero(eltype(R))
 
@@ -257,6 +292,24 @@ function _kriging_gls(F, y, n)
     return mu, b, sigma
 end
 
+# Variance estimate only, reusing `u` and `v` buffers during MLE search.
+function _kriging_gls_sigma!(F, y, u, v)
+    n = length(y)
+    T = eltype(u)
+    L = F.U'
+    fill!(u, one(T))
+    ldiv!(L, u)
+    copyto!(v, y)
+    ldiv!(L, v)
+    mu = dot(u, v) / dot(u, u)
+    acc = zero(T)
+    @inbounds @simd for i in 1:n
+        diff = v[i] - mu * u[i]
+        acc += diff * diff
+    end
+    return acc / n
+end
+
 # `p` and `theta` are indexed one entry per coordinate, so a scalar — the shape
 # the one-dimensional constructors take — would reach a `BoundsError` instead.
 # Only length is checked: a tuple indexes as happily as a vector.
@@ -296,6 +349,87 @@ function Kriging(
     return Kriging(
         x, y, lb, ub, p, theta, mu, b, sigma, R_fact, theta_auto, optimize_theta
     )
+end
+
+# Precompute upper-triangular coordinate powers `|x[i][l] - x[j][l]|^p[l]`
+# once before MLE search, since `x` and `p` are fixed across evaluations.
+function _kriging_pairwise_powers(x, p, ::Type{T}) where {T}
+    n = length(x)
+    d = length(x[1])
+    m = (n * (n - 1)) ÷ 2
+    D = Matrix{T}(undef, m, d)
+    for l in 1:d
+        pl = p[l]
+        k = 0
+        if pl == 2
+            for j in 2:n
+                xjl = x[j][l]
+                for i in 1:(j - 1)
+                    k += 1
+                    dx = x[i][l] - xjl
+                    # Only skip `abs(dx)^pl` when `dx` is already at target floating
+                    # type `T`; integer differences would otherwise wrap before
+                    # promotion. User-data indexing stays bounds-checked to reject
+                    # ragged samples.
+                    @inbounds D[k, l] = dx isa T ? dx * dx : abs(dx)^pl
+                end
+            end
+        else
+            for j in 2:n
+                xjl = x[j][l]
+                for i in 1:(j - 1)
+                    k += 1
+                    dx = x[i][l] - xjl
+                    @inbounds D[k, l] = abs(dx)^pl
+                end
+            end
+        end
+    end
+    return D
+end
+
+# Fill the upper triangle of `R` from precomputed pairwise powers `D` and scale
+# `theta`. Returns `false` if any entry is non-finite.
+function _fill_kriging_correlation!(R, D, s, theta)
+    all(isfinite, theta) || return false
+    n = size(R, 1)
+    m, d = size(D)
+    T = eltype(R)
+    if d == 1
+        th = T(theta[1])
+        k = 0
+        @inbounds for j in 1:n
+            for i in 1:(j - 1)
+                k += 1
+                val = exp(-th * D[k, 1])
+                isfinite(val) || return false
+                R[i, j] = val
+            end
+            R[j, j] = one(T)
+        end
+    else
+        th1 = T(theta[1])
+        @inbounds @simd for k in 1:m
+            s[k] = th1 * D[k, 1]
+        end
+        @inbounds for l in 2:d
+            thl = T(theta[l])
+            @simd for k in 1:m
+                s[k] += thl * D[k, l]
+            end
+        end
+        k = 0
+        @inbounds for j in 1:n
+            for i in 1:(j - 1)
+                k += 1
+                val = exp(-s[k])
+                isfinite(val) || return false
+                R[i, j] = val
+            end
+            R[j, j] = one(T)
+        end
+    end
+    return true
 end
 
 # The power-exponential correlation matrix; indexed like `_kriging_r`.
@@ -373,9 +507,52 @@ function _kriging_loglik(x, y, p, theta)
     return -n / 2 * log(sigma) - logdet(F) / 2
 end
 
+const _KrigingFastReal = Union{
+    Float16, Float32, Float64, BigFloat,
+    Int8, Int16, Int32, Int64, Int128,
+    UInt8, UInt16, UInt32, UInt64, UInt128,
+}
+
+# Only use the preallocated real workspace when input container and element types
+# guarantee a concrete real promotion matching the allocating kernel:
+# - excludes abstract/untyped containers (e.g. Any, Vector{Any}, custom points)
+# - excludes complex coordinates (allocating kernel takes abs(dx), yielding real R)
+# - excludes exact exponent types such as BigInt and Rational{BigInt} whose
+#   promotion widens Float64 to BigFloat even though abs(dx)^big(2) stays Float64
+function _can_use_kriging_workspace(x, y, p)
+    Tx_pt = eltype(x)
+    Tx = eltype(first(x))
+    Tp = eltype(p)
+    Ty = eltype(y)
+    return isconcretetype(Tx_pt) &&
+        isconcretetype(Tx) && Tx <: _KrigingFastReal &&
+        isconcretetype(Tp) && Tp <: _KrigingFastReal &&
+        isconcretetype(Ty) && Ty <: _KrigingFastReal
+end
+
 # Fit the correlation scale by maximum likelihood; see `_fit_theta`.
 function _fit_kriging_theta(x, y, p, theta0; kwargs...)
-    return _fit_theta(theta -> _kriging_loglik(x, y, p, theta), theta0; kwargs...)
+    if !_can_use_kriging_workspace(x, y, p)
+        return _fit_theta(theta -> _kriging_loglik(x, y, p, theta), theta0; kwargs...)
+    end
+    n = length(x)
+    # `_fit_theta` evaluates in Float64 (or wider if the design is, e.g., BigFloat).
+    T = float(promote_type(eltype(first(x)), eltype(p), Float64))
+    Ty = float(promote_type(T, eltype(y)))
+    D = _kriging_pairwise_powers(x, p, T)
+    R = zeros(T, n, n)
+    work = zeros(T, n, n)
+    s = Vector{T}(undef, size(D, 1))
+    u = Vector{Ty}(undef, n)
+    v = Vector{Ty}(undef, n)
+    return _fit_theta(theta0; kwargs...) do theta
+        _fill_kriging_correlation!(R, D, s, theta) || return -Inf
+        F = _try_kriging_factorize!(R, work)
+        F === nothing && return -Inf
+        sigma = _kriging_gls_sigma!(F, y, u, v)
+        (isfinite(sigma) && sigma > 0) || return -Inf
+        return -n / 2 * log(sigma) - logdet(F) / 2
+    end
 end
 
 """

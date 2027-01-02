@@ -59,6 +59,25 @@ run_qa(
     ),
 )
 
+@testset "JET inference on Kriging MLE hot path" begin
+    x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+    y2 = [1.0, 2.0, 3.0, 4.0]
+    p2 = [2.0, 2.0]
+    theta2 = [0.3, 0.7]
+    D = Surrogates._kriging_pairwise_powers(x2, p2, Float64)
+    R = Matrix{Float64}(undef, 4, 4)
+    work = Matrix{Float64}(undef, 4, 4)
+    s = Vector{Float64}(undef, size(D, 1))
+    u = Vector{Float64}(undef, 4)
+    v = Vector{Float64}(undef, 4)
+    JET.@test_opt target_modules = (Surrogates,) Surrogates._kriging_pairwise_powers(x2, p2, Float64)
+    JET.@test_opt target_modules = (Surrogates,) Surrogates._fill_kriging_correlation!(R, D, s, theta2)
+    JET.@test_opt target_modules = (Surrogates,) Surrogates._try_kriging_factorize!(R, work)
+    F = Surrogates._try_kriging_factorize(Surrogates._kriging_correlation(x2, p2, theta2))
+    JET.@test_opt target_modules = (Surrogates,) Surrogates._kriging_gls_sigma!(F, y2, u, v)
+    JET.@test_opt target_modules = (Surrogates,) Surrogates._kriging_correlation(x2, p2, theta2)
+end
+
 @testset "JET inference and AllocCheck on Kriging prediction and std_error_at_point" begin
     x1 = [0.2, 1.1, 2.5, 3.8]
     y1 = sin.(x1)

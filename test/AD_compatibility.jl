@@ -523,6 +523,15 @@ end
             @test ForwardDiff.derivative(se_of_t, 0.0) ≈ fd_se rtol = 1.0e-5
             @test Zygote.gradient(pred_of_t, 0.0)[1] ≈ fd_pred rtol = 1.0e-5
             @test Zygote.gradient(se_of_t, 0.0)[1] ≈ fd_se rtol = 1.0e-5
+
+            # Reverse-mode gradients through fixed-theta construction w.r.t. theta and y.
+            f_theta = t -> Kriging([0.0, 1.0, 2.0], [0.0, 1.0, 0.0], 0.0, 2.0; theta = t)(0.6)
+            f_y = t -> Kriging([0.0, 1.0, 2.0], [0.0, t, 0.0], 0.0, 2.0; theta = 0.5)(0.6)
+            h_c = 1.0e-6
+            fd_theta = (f_theta(0.5 + h_c) - f_theta(0.5 - h_c)) / (2h_c)
+            fd_y = (f_y(1.0 + h_c) - f_y(1.0 - h_c)) / (2h_c)
+            @test Zygote.gradient(f_theta, 0.5)[1] ≈ fd_theta rtol = 1.0e-5
+            @test Zygote.gradient(f_y, 1.0)[1] ≈ fd_y rtol = 1.0e-5
         end
 
         @testset "Linear Surrogate" begin
