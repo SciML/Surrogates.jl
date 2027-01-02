@@ -196,7 +196,7 @@ const _KRIGING_KAPPA_MAX = 1.0e12
 # regularization methods for Gaussian Processes", arXiv:1602.00853.
 #
 # Only defined for BLAS element types; for generic ones the criterion is skipped
-# and the factorization below escalates instead. Overwrites `work`.
+# and the factorization below escalates instead.
 function _kriging_nugget_with(eigvals_fn, S, ::Type{T}) where {T <: Union{Float32, Float64}}
     # At the matrix' own precision, so a Float64 literal does not promote a
     # Float32 solve through `R + Diagonal(nugget)`.
@@ -215,6 +215,7 @@ function _kriging_nugget_with(eigvals_fn, S, ::Type{T}) where {T <: Union{Float3
 end
 _kriging_nugget_with(eigvals_fn, S, ::Type) = zero(eltype(S))
 
+# Overwrites `work`.
 _kriging_nugget!(work, ::Type{T}) where {T} = _kriging_nugget_with(eigvals!, Symmetric(work, :U), T)
 
 # Factorize the regularized correlation matrix in-place using `work` as scratch
@@ -378,7 +379,8 @@ function _kriging_pairwise_powers(x, p, ::Type{T}) where {T}
                 xjl = x[j][l]
                 for i in 1:(j - 1)
                     k += 1
-                    @inbounds D[k, l] = abs(x[i][l] - xjl)^pl
+                    dx = x[i][l] - xjl
+                    @inbounds D[k, l] = abs(dx)^pl
                 end
             end
         end

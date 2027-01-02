@@ -521,18 +521,19 @@ end
     @test isequal(R_sent, R_sent_orig)
 
     # Int64 distances with floating-point p=2.0 must not wrap in integer arithmetic.
-    xi = [0, 10^10, 2 * 10^10]
+    step_i64 = Int64(10)^10
+    xi = Int64[0, step_i64, 2 * step_i64]
     yi = [0.0, 1.0, 0.0]
     D_int = Surrogates._kriging_pairwise_powers(xi, 2.0, Float64)
     @test vec(D_int) ≈ [1.0e20, 4.0e20, 1.0e20]
     Ri = Surrogates._kriging_correlation(xi, 2.0, 1.0e-20)
     @test Ri[1, 2] ≈ exp(-1.0)
-    ki_fixed = Kriging(xi, yi, 0, 2 * 10^10; p = 2.0, theta = 1.0e-20)
-    @test ki_fixed(10^10) ≈ 1.0 atol = 1.0e-12
-    ki_fit = Kriging(xi, yi, 0, 2 * 10^10; p = 2.0, optimize_theta = true, n_start = 0, maxiters = 35)
+    ki_fixed = Kriging(xi, yi, Int64(0), 2 * step_i64; p = 2.0, theta = 1.0e-20)
+    @test ki_fixed(step_i64) ≈ 1.0 atol = 1.0e-12
+    ki_fit = Kriging(xi, yi, Int64(0), 2 * step_i64; p = 2.0, optimize_theta = true, n_start = 0, maxiters = 35)
     kf_fit = Kriging(Float64.(xi), yi, 0.0, 2.0e10; p = 2.0, optimize_theta = true, n_start = 0, maxiters = 35)
-    @test ki_fit(10^10) ≈ 1.0 atol = 1.0e-10
-    @test ki_fit(10^10) ≈ kf_fit(1.0e10) atol = 1.0e-10
+    @test ki_fit(step_i64) ≈ 1.0 atol = 1.0e-10
+    @test ki_fit(step_i64) ≈ kf_fit(1.0e10) atol = 1.0e-10
 
     # Ragged training points must throw BoundsError for both fixed and fitted theta.
     x_ragged = [[0.0, 0.0], [1.0], [0.3, 1.0]]
