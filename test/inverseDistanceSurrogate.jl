@@ -1,3 +1,4 @@
+using OffsetArrays
 using Surrogates
 using Test
 
@@ -322,5 +323,167 @@ using Test
             @test surr(x_new) ≈ y_new
             @test all(isfinite, surr((0.0, 0.0)))
         end
+    end
+
+    function invdist_prediction_allocation(s, val)
+        s(val)
+        return @allocated s(val)
+    end
+
+    @testset "allocation-free scalar-response prediction" begin
+        x1 = [0.2, 1.1, 2.5, 3.8]
+        y1 = sin.(x1)
+        for p in (1.0, 2.0, 2.4)
+            s1 = InverseDistanceSurrogate(x1, y1, 0.0, 4.0; p = p)
+            @test isfinite(s1(1.7))
+            @test invdist_prediction_allocation(s1, 1.7) == 0
+        end
+
+        x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+        y2 = [sin(pt[1]) + cos(pt[2]) for pt in x2]
+        q2t = (1.5, 1.0)
+        q2v = [1.5, 1.0]
+        for p in (1.0, 2.0, 2.4)
+            s2 = InverseDistanceSurrogate(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = p)
+            @test s2(q2t) ≈ s2(q2v)
+            @test s2(Any[1.5, 1.0]) ≈ s2(q2t)
+            @test invdist_prediction_allocation(s2, q2t) == 0
+            @test invdist_prediction_allocation(s2, q2v) == 0
+        end
+
+        # Int32 coordinates whose squared differences overflow Int32 must match Float64.
+        xi2 = [(Int32(0), Int32(0)), (Int32(20000), Int32(50000)), (Int32(40000), Int32(10000)), (Int32(60000), Int32(60000))]
+        xf2 = [(Float64(a), Float64(b)) for (a, b) in xi2]
+        yi = [1.0, 2.0, 4.0, 8.0]
+        si2 = InverseDistanceSurrogate(xi2, yi, Int32[0, 0], Int32[80000, 80000]; p = 2.0)
+        sf2 = InverseDistanceSurrogate(xf2, yi, [0.0, 0.0], [80000.0, 80000.0]; p = 2.0)
+        @test si2((Int32(50000), Int32(30000))) ≈ sf2((50000.0, 30000.0))
+
+        # Float16 overflow and Float32 underflow in squared coordinates must stay scale-invariant.
+        xf16 = [(Float16(0), Float16(0)), (Float16(1200), Float16(0))]
+        sf16 = InverseDistanceSurrogate(
+            xf16, Float16[0, 1], Float16[0, 0], Float16[1200, 1]; p = Float16(1)
+        )
+        @test sf16((Float16(300), Float16(0))) ≈ Float16(0.25)
+        sf16_vec = InverseDistanceSurrogate(
+            xf16, [Float16[0, 0], Float16[1, 2]], Float16[0, 0], Float16[1200, 1];
+            p = Float16(1),
+        )
+        @test sf16_vec((Float16(300), Float16(0))) ≈ Float16[0.25, 0.5]
+
+        xf32 = [(0.0f0, 0.0f0), (4.0f-25, 0.0f0)]
+        sf32 = InverseDistanceSurrogate(
+            xf32, Float32[0, 1], Float32[0, 0], Float32[4.0f-25, 1.0f-25]; p = 1.0f0
+        )
+        @test sf32((1.0f-25, 0.0f0)) ≈ 0.25f0
+        @test sf32((0.0f0, 0.0f0)) == 0.0f0
+        @test sf32((4.0f-25, 0.0f0)) == 1.0f0
+
+        # Float64 exponent p must promote Float16 weights/responses to Float64.
+        for p in (1.0, 2.0, 2.4)
+            s_prom = InverseDistanceSurrogate(
+                Float16[0, 2], Float16[40000, 48000], Float16(0), Float16(2); p = p
+            )
+            @test s_prom(Float16(1)) ≈ 44000.0
+        end
+
+        # Offset coordinate vectors must honor their axes instead of assuming 1-based indexing.
+        xo = [OffsetArray([0.0, 0.0], 0:1), OffsetArray([4.0, 0.0], 0:1)]
+        so = InverseDistanceSurrogate(xo, [0.0, 1.0], [0.0, 0.0], [4.0, 1.0]; p = 1.0)
+        @test so(OffsetArray([1.0, 0.0], 0:1)) ≈ 0.25
+        sc = InverseDistanceSurrogate([[0.0, 0.0], [4.0, 0.0]], [0.0, 1.0], [0.0, 0.0], [4.0, 1.0]; p = 1.0)
+        @test sc([1.0, 0.0]) ≈ 0.25
+
+        # Exact hits must use response arithmetic independent of low-precision coordinate type.
+        s_hit = InverseDistanceSurrogate(
+            Float16[0, 0, 2], [100000, 112000, 150000], Float16(0), Float16(2); p = 1.0
+        )
+        @test s_hit(Float16(0)) == 106000.0
+        @test s_hit(Float16(2)) == 150000.0
+        s_hit_vec = InverseDistanceSurrogate(
+            Float16[0, 0, 2], [[100000], [112000], [150000]], Float16(0), Float16(2); p = 1.0
+        )
+        @test s_hit_vec(Float16(0)) == [106000.0]
+        @test s_hit_vec(Float16(2)) == [150000.0]
+
+        # Low-precision streaming reduction must not saturate the denominator at 2048 samples.
+        corners = [
+            ntuple(j -> ((i >> (j - 1)) & 1) == 0 ? Float16(-1) : Float16(1), 12)
+                for i in 0:4095
+        ]
+        y_half_a = vcat(fill(Float16(1), 2048), fill(Float16(0), 2048))
+        y_half_b = vcat(fill(Float16(0), 2048), fill(Float16(1), 2048))
+        q_origin = ntuple(_ -> Float16(0), 12)
+        for yc in (y_half_a, y_half_b)
+            s_cube = InverseDistanceSurrogate(
+                corners, yc, fill(Float16(-1), 12), fill(Float16(1), 12); p = Float16(1)
+            )
+            @test s_cube(q_origin) === Float16(0.5)
+        end
+
+        # Many small Float16 squared coordinates must not be dropped when added to a large term.
+        pt_big = vcat(Float16(30), fill(Float16(0.5), 255))
+        pt_neg = vcat(Float16(-30), fill(Float16(0), 255))
+        d_exact = sqrt(900.0 + 255.0 / 4.0)
+        expected_small = d_exact / (30.0 + d_exact)
+        for (p1, p2) in ((pt_big, pt_neg), (reverse(pt_big), reverse(pt_neg)))
+            s_small = InverseDistanceSurrogate(
+                [p1, p2], [0.0, 1.0], fill(Float16(-30), 256), fill(Float16(30), 256); p = 1.0
+            )
+            @test s_small(fill(Float16(0), 256)) ≈ expected_small rtol = 1.0e-3
+            s_small_vec = InverseDistanceSurrogate(
+                [p1, p2], [[0.0], [1.0]], fill(Float16(-30), 256), fill(Float16(30), 256);
+                p = 1.0,
+            )
+            @test s_small_vec(fill(Float16(0), 256))[1] ≈ expected_small rtol = 1.0e-3
+        end
+
+        # Signed Int16 minimum difference must remain nonnegative for fractional exponents.
+        s_i16 = InverseDistanceSurrogate(
+            Int16[0, -32767], [0.0, 1.0], Int16(-32768), Int16(0); p = 1.5
+        )
+        @test s_i16(Int16(-32768)) ≈ 1.0 / (1.0 + 32768.0^(-1.5))
+
+        # Broadcast-compatible non-indexed iterables (e.g. generators) must keep working.
+        s_gen = InverseDistanceSurrogate(
+            [(0.0, 0.0), (4.0, 0.0)], [0.0, 1.0], [0.0, 0.0], [4.0, 1.0]; p = 1.0
+        )
+        @test s_gen((v for v in (1.0, 0.0))) ≈ 0.25
+        @test s_gen((1.0, 0.0)) ≈ 0.25
+
+        # Large-offset Int64 timestamps must subtract before float conversion.
+        t0 = 1_700_000_000_000_000_000
+        for origin in (t0, 0)
+            s_ts = InverseDistanceSurrogate(
+                [origin, origin + 200], [0.0, 1.0], origin, origin + 200; p = 1.0
+            )
+            @test s_ts(origin + 100) ≈ 0.5
+            s_ts_vec = InverseDistanceSurrogate(
+                [(origin, origin), (origin + 200, origin)], [[0.0], [1.0]],
+                [origin, origin], [origin + 200, origin + 1]; p = 1.0,
+            )
+            @test s_ts_vec((origin + 100, origin)) ≈ [0.5]
+        end
+
+        # Heterogeneous coordinate tuples must preserve later higher-precision coordinates.
+        s_mix_a = InverseDistanceSurrogate(
+            [(Float16(0), 0.0), (Float16(0), 400000.0)], [0.0, 1.0],
+            [0.0, 0.0], [1.0, 400000.0]; p = 1.0,
+        )
+        @test s_mix_a((Float16(0), 100000.0)) ≈ 0.25
+        s_mix_b = InverseDistanceSurrogate(
+            [(0.0, Float16(0)), (400000.0, Float16(0))], [0.0, 1.0],
+            [0.0, 0.0], [400000.0, 1.0]; p = 1.0,
+        )
+        @test s_mix_b((100000.0, Float16(0))) ≈ 0.25
+
+        # Abstract/mixed response element types must preserve exact hits and weighted means.
+        s_real_a = InverseDistanceSurrogate([0.0, 2.0], Real[Float16(0), 100000.0], 0.0, 2.0; p = 1.0)
+        @test s_real_a(2.0) == 100000.0
+        s_real_b = InverseDistanceSurrogate([2.0, 0.0], Real[100000.0, Float16(0)], 0.0, 2.0; p = 1.0)
+        @test s_real_b(2.0) == 100000.0
+        s_cplx = InverseDistanceSurrogate([0.0, 2.0], Number[1.0, 1im], 0.0, 2.0; p = 1.0)
+        @test s_cplx(2.0) == 1im
+        @test s_cplx(1.0) ≈ 0.5 + 0.5im
     end
 end
