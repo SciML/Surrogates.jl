@@ -1,4 +1,5 @@
 using LinearAlgebra
+using OffsetArrays
 using Surrogates
 using Test
 using Statistics
@@ -455,4 +456,230 @@ end
     R1 = Surrogates._kriging_correlation(x1, 2.0f0, 0.4f0)
     @test eltype(R1) == Float32
     @test R1 ≈ [exp(-0.4f0 * (x1[i] - x1[j])^2) for i in 1:4, j in 1:4]
+end
+
+@testset "MLE workspace reuse and Review round 1 regressions" begin
+    # Single workspace reused across distinct, invalid, near-singular, and repeated candidates.
+    x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+    y2 = [sin(pt[1]) + cos(pt[2]) for pt in x2]
+    p2 = [1.5, 1.8]
+    n2 = length(x2)
+    x2_orig = deepcopy(x2)
+    y2_orig = copy(y2)
+    D = Surrogates._kriging_pairwise_powers(x2, p2, Float64)
+    D_orig = copy(D)
+    R_buf = Matrix{Float64}(undef, n2, n2)
+    work = Matrix{Float64}(undef, n2, n2)
+    s = Vector{Float64}(undef, size(D, 1))
+    u = Vector{Float64}(undef, n2)
+    v = Vector{Float64}(undef, n2)
+    one_vec = ones(n2)
+
+    function eval_ws(theta)
+        Surrogates._fill_kriging_correlation!(R_buf, D, s, theta) || return -Inf
+        F = Surrogates._try_kriging_factorize!(R_buf, work)
+        F === nothing && return -Inf
+        sigma = Surrogates._kriging_gls_sigma!(F, y2, u, v)
+        (isfinite(sigma) && sigma > 0) || return -Inf
+        return -n2 / 2 * log(sigma) - logdet(F) / 2
+    end
+
+    function indep_loglik(theta)
+        R = [exp(-sum(theta[l] * abs(x2[i][l] - x2[j][l])^p2[l] for l in 1:2)) for i in 1:n2, j in 1:n2]
+        F = Surrogates._try_kriging_factorize(R)
+        mu = dot(one_vec, F \ y2) / dot(one_vec, F \ one_vec)
+        r = y2 - mu * one_vec
+        sigma = dot(r, F \ r) / n2
+        return -n2 / 2 * log(sigma) - logdet(F) / 2
+    end
+
+    t_a = [0.3, 0.7]
+    t_b = [1.1, 0.25]
+    @test eval_ws(t_a) ≈ indep_loglik(t_a)
+    @test eval_ws(t_b) ≈ indep_loglik(t_b)
+    @test eval_ws([Inf, 0.5]) == -Inf
+    @test eval_ws(t_b) ≈ indep_loglik(t_b)
+    # Near-singular candidate compared against fresh factorization with the same nugget criterion.
+    t_ns = [1.0e-12, 1.0e-12]
+    @test eval_ws(t_ns) ≈ Surrogates._kriging_loglik(x2, y2, p2, t_ns)
+    # Repeating first candidate matches without stale state.
+    @test eval_ws(t_a) ≈ indep_loglik(t_a)
+    @test x2 == x2_orig
+    @test y2 == y2_orig
+    @test D == D_orig
+
+    # Lower-triangle NaN sentinels in R are ignored and left intact by _try_kriging_factorize!.
+    R_sent = Surrogates._kriging_correlation(x2, p2, t_a)
+    for j in 1:n2, i in (j + 1):n2
+        R_sent[i, j] = NaN
+    end
+    R_sent_orig = copy(R_sent)
+    F_sent = Surrogates._try_kriging_factorize!(R_sent, work)
+    F_ref = Surrogates._try_kriging_factorize(Surrogates._kriging_correlation(x2, p2, t_a))
+    @test F_sent !== nothing
+    @test logdet(F_sent) ≈ logdet(F_ref)
+    @test isequal(R_sent, R_sent_orig)
+
+    # Int64 distances with floating-point p=2.0 must not wrap in integer arithmetic.
+    xi = [0, 10^10, 2 * 10^10]
+    yi = [0.0, 1.0, 0.0]
+    Ri = Surrogates._kriging_correlation(xi, 2.0, 1.0e-20)
+    @test Ri[1, 2] ≈ exp(-1.0)
+    ki_fixed = Kriging(xi, yi, 0, 2 * 10^10; p = 2.0, theta = 1.0e-20)
+    @test ki_fixed(10^10) ≈ 1.0 atol = 1.0e-12
+    ki_fit = Kriging(xi, yi, 0, 2 * 10^10; p = 2.0, optimize_theta = true, n_start = 0, maxiters = 35)
+    kf_fit = Kriging(Float64.(xi), yi, 0.0, 2.0e10; p = 2.0, optimize_theta = true, n_start = 0, maxiters = 35)
+    @test ki_fit(10^10) ≈ 1.0 atol = 1.0e-10
+    @test ki_fit(10^10) ≈ kf_fit(1.0e10) atol = 1.0e-10
+
+    # Ragged training points must throw BoundsError for both fixed and fitted theta.
+    x_ragged = [[0.0, 0.0], [1.0], [0.3, 1.0]]
+    y_ragged = [0.0, 1.0, 0.0]
+    for opt in (false, true)
+        @test_throws BoundsError Kriging(
+            x_ragged, y_ragged, [0.0, 0.0], [1.0, 1.0];
+            p = [2.0, 2.0], theta = [0.4, 0.3], optimize_theta = opt,
+            n_start = 0, maxiters = 2,
+        )
+    end
+    k_rect = Kriging(
+        [[0.0, 0.0], [1.0, 0.0], [0.3, 1.0]], y_ragged, [0.0, 0.0], [1.0, 1.0];
+        p = [2.0, 2.0], theta = [0.4, 0.3], optimize_theta = false,
+    )
+    @test isfinite(k_rect((0.5, 0.5)))
+
+    # Mixed Float32/Float64 tuple designs must retain concrete Float64 correlation/factor storage.
+    x_mix = [(0.0f0, 0.0), (1.0f-8, 0.0), (2.0f-8, 0.0)]
+    y_mix = [0.0, 1.0, 0.0]
+    for opt in (false, true)
+        k_mix = Kriging(
+            x_mix, y_mix, [0.0, 0.0], [1.0, 1.0];
+            p = [2.0, 2.0], theta = [0.4, 0.3], optimize_theta = opt,
+            n_start = 0, maxiters = 2,
+        )
+        @test eltype(k_mix.R_fact) == Float64
+        @test isfinite(k_mix((0.5f-8, 0.0)))
+        @test isfinite(std_error_at_point(k_mix, (0.5f-8, 0.0)))
+    end
+end
+
+function kriging_prediction_allocation(k, val)
+    k(val)
+    return @allocated k(val)
+end
+
+function kriging_std_error_allocation(k, val)
+    std_error_at_point(k, val)
+    return @allocated std_error_at_point(k, val)
+end
+
+struct MinimalIndexablePoint
+    a::Float64
+    b::Float64
+end
+Base.length(::MinimalIndexablePoint) = 2
+Base.getindex(pt::MinimalIndexablePoint, i::Int) = i == 1 ? pt.a : pt.b
+
+@testset "allocation-free prediction and Cholesky-factor BLUP std error" begin
+    x1 = [0.2, 1.1, 2.5, 3.8]
+    y1 = sin.(x1)
+    for p in (2.0, 1.5)
+        k1 = Kriging(x1, y1, 0.0, 4.0; p = p, theta = 0.4)
+        q1 = 1.7
+        r1 = Surrogates._kriging_r(k1, q1)
+        @test k1(q1) ≈ k1.mu + dot(r1, k1.b)
+        @test kriging_prediction_allocation(k1, q1) == 0
+        f1 = ones(length(x1))
+        F1 = k1.R_fact
+        Rinv_r1 = F1 \ r1
+        ref_se1 = sqrt(max(k1.sigma * (1 - dot(r1, Rinv_r1) + (1 - dot(f1, Rinv_r1))^2 / dot(f1, F1 \ f1)), 0.0))
+        @test std_error_at_point(k1, q1) ≈ ref_se1
+    end
+
+    x2 = [(0.1, 0.2), (1.3, 0.7), (2.4, 1.9), (3.1, 0.4)]
+    y2 = [sin(pt[1]) + cos(pt[2]) for pt in x2]
+    for p in ([2.0, 2.0], [1.5, 1.8])
+        k2 = Kriging(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = p, theta = [0.3, 0.7])
+        q2 = (1.5, 1.0)
+        r2 = Surrogates._kriging_r(k2, q2)
+        @test k2(q2) ≈ k2.mu + dot(r2, k2.b)
+        @test kriging_prediction_allocation(k2, q2) == 0
+        f2 = ones(length(x2))
+        F2 = k2.R_fact
+        Rinv_r2 = F2 \ r2
+        ref_se2 = sqrt(max(k2.sigma * (1 - dot(r2, Rinv_r2) + (1 - dot(f2, Rinv_r2))^2 / dot(f2, F2 \ f2)), 0.0))
+        @test std_error_at_point(k2, q2) ≈ ref_se2
+    end
+
+    # Int32 coordinates whose differences overflow Int32 when squared must match Float64.
+    xi = Int32[0, 20000, 40000, 60000]
+    yi = [1.0, 2.0, 4.0, 8.0]
+    ki = Kriging(xi, yi, Int32(0), Int32(80000); theta = 1.0e-9)
+    kf = Kriging(Float64.(xi), yi, 0.0, 80000.0; theta = 1.0e-9)
+    @test ki(Int32(50000)) ≈ kf(50000.0)
+    @test std_error_at_point(ki, Int32(50000)) ≈ std_error_at_point(kf, 50000.0)
+
+    xi2 = [(Int32(0), Int32(0)), (Int32(20000), Int32(50000)), (Int32(40000), Int32(10000)), (Int32(60000), Int32(60000))]
+    xf2 = [(Float64(a), Float64(b)) for (a, b) in xi2]
+    ki2 = Kriging(xi2, yi, Int32[0, 0], Int32[80000, 80000]; p = [2.0, 1.5], theta = [1.0e-9, 1.0e-7])
+    kf2 = Kriging(xf2, yi, [0.0, 0.0], [80000.0, 80000.0]; p = [2.0, 1.5], theta = [1.0e-9, 1.0e-7])
+    @test ki2((Int32(50000), Int32(30000))) ≈ kf2((50000.0, 30000.0))
+    @test std_error_at_point(ki2, (Int32(50000), Int32(30000))) ≈ std_error_at_point(kf2, (50000.0, 30000.0))
+
+    # Complex queries must preserve magnitude-powered correlations and real result type.
+    for p in (2.0, 1.5)
+        kc = Kriging(x1, y1, 0.0, 4.0; p = p, theta = 0.4)
+        qc = 1.7 + 0.2im
+        rc_ref = [exp(-0.4 * abs(qc - xi_val)^p) for xi_val in x1]
+        n = length(x1)
+        R_ref = [exp(-0.4 * abs(x1[i] - x1[j])^p) for i in 1:n, j in 1:n]
+        A_ref = [R_ref ones(n); ones(1, n) zeros(1, 1)]
+        w_ref = A_ref \ [rc_ref; 1.0]
+        mean_ref = dot(w_ref[1:n], y1)
+        se_ref = sqrt(max(kc.sigma * (1.0 - dot([rc_ref; 1.0], w_ref)), 0.0))
+        pred_c = kc(qc)
+        @test pred_c isa Real
+        @test pred_c ≈ mean_ref
+        @test std_error_at_point(kc, qc) ≈ se_ref
+    end
+
+    # Abstractly typed and minimal indexable query containers must match tuple queries,
+    # while shifted-axis queries must remain bounds-checked.
+    k2_any = Kriging(x2, y2, [0.0, 0.0], [4.0, 3.0]; p = [2.0, 2.0], theta = [0.3, 0.7])
+    ref_any = k2_any((0.5, 0.7))
+    @test k2_any(Any[0.5, 0.7]) ≈ ref_any
+    @test k2_any(MinimalIndexablePoint(0.5, 0.7)) ≈ ref_any
+    @test_throws ArgumentError k2_any(Any[0.5, 0.7, 0.9])
+    @test_throws ArgumentError Kriging(x1, y1, 0.0, 4.0; theta = 0.4)(MinimalIndexablePoint(0.5, 0.7))
+    q_offset = OffsetArray([0.5, 0.7], 0:1)
+    @test_throws BoundsError k2_any(q_offset)
+    @test_throws BoundsError std_error_at_point(k2_any, q_offset)
+
+    # Exact exponents like big(2) and big(2)//1 must keep Float64 prediction and std error.
+    k_ctrl = Kriging(x1, y1, 0.0, 4.0; p = 2, theta = 0.4)
+    for p_exact in (big(2), big(2) // 1)
+        k_big = Kriging(x1, y1, 0.0, 4.0; p = p_exact, theta = 0.4)
+        pred_big = k_big(1.7)
+        se_big = std_error_at_point(k_big, 1.7)
+        @test pred_big isa Float64
+        @test se_big isa Float64
+        @test pred_big ≈ k_ctrl(1.7)
+        @test se_big ≈ std_error_at_point(k_ctrl, 1.7)
+    end
+
+    # std_error_at_point must not copy the dense O(n^2) Cholesky factor per query,
+    # including for fits carrying an explicitly upper-stored Cholesky factor.
+    n_large = 512
+    x_large = collect(range(0.0, 4.0; length = n_large))
+    y_large = sin.(x_large)
+    k_large = Kriging(x_large, y_large, 0.0, 4.0; p = 2.0, theta = 0.4)
+    @test kriging_std_error_allocation(k_large, 1.7) <= 64 * n_large
+    F_upper = cholesky(Symmetric(Matrix(k_large.R_fact), :U))
+    k_upper = Kriging(
+        k_large.x, k_large.y, k_large.lb, k_large.ub, k_large.p, k_large.theta,
+        k_large.mu, k_large.b, k_large.sigma, F_upper, k_large.theta_auto,
+        k_large.optimize_theta,
+    )
+    @test kriging_std_error_allocation(k_upper, 1.7) <= 64 * n_large
+    @test std_error_at_point(k_upper, 1.7) ≈ reference_std_error(k_upper, 1.7) atol = interpolation_floor(k_upper)
 end

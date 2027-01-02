@@ -508,6 +508,30 @@ end
             @test result[1] isa Number
             # Accuracy test: f(x) = x^2, f'(x) = 2x, so f'(5.0) = 10.0
             @test isapprox(result[1], 10.0, atol = 1.0e-1)
+
+            # Exponent derivative at p = 2 must not be dropped by a quadratic shortcut.
+            x_exp = [0.2, 1.1, 2.5, 3.8]
+            y_exp = sin.(x_exp)
+            pred_of_t = t -> Kriging(x_exp, y_exp, 0.0, 4.0; p = 2 - t, theta = 0.4)(1.7)
+            se_of_t = t -> std_error_at_point(
+                Kriging(x_exp, y_exp, 0.0, 4.0; p = 2 - t, theta = 0.4), 1.7
+            )
+            h_exp = 1.0e-7
+            fd_pred = (pred_of_t(h_exp) - pred_of_t(0.0)) / h_exp
+            fd_se = (se_of_t(h_exp) - se_of_t(0.0)) / h_exp
+            @test ForwardDiff.derivative(pred_of_t, 0.0) ≈ fd_pred rtol = 1.0e-5
+            @test ForwardDiff.derivative(se_of_t, 0.0) ≈ fd_se rtol = 1.0e-5
+            @test Zygote.gradient(pred_of_t, 0.0)[1] ≈ fd_pred rtol = 1.0e-5
+            @test Zygote.gradient(se_of_t, 0.0)[1] ≈ fd_se rtol = 1.0e-5
+
+            # Reverse-mode gradients through fixed-theta construction w.r.t. theta and y.
+            f_theta = t -> Kriging([0.0, 1.0, 2.0], [0.0, 1.0, 0.0], 0.0, 2.0; theta = t)(0.6)
+            f_y = t -> Kriging([0.0, 1.0, 2.0], [0.0, t, 0.0], 0.0, 2.0; theta = 0.5)(0.6)
+            h_c = 1.0e-6
+            fd_theta = (f_theta(0.5 + h_c) - f_theta(0.5 - h_c)) / (2h_c)
+            fd_y = (f_y(1.0 + h_c) - f_y(1.0 - h_c)) / (2h_c)
+            @test Zygote.gradient(f_theta, 0.5)[1] ≈ fd_theta rtol = 1.0e-5
+            @test Zygote.gradient(f_y, 1.0)[1] ≈ fd_y rtol = 1.0e-5
         end
 
         @testset "Linear Surrogate" begin

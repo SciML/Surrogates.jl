@@ -65,7 +65,7 @@ Several surrogates exploit extra problem structure to reach a given accuracy in 
 Table: Comparison of open-source surrogate modeling toolkits. \label{tab:comparison}
 
 | Package | Language | Gradient-enhanced Kriging | Surrogate-based optimization | Multi-objective | AD through the surrogate |
-|---|---|---|---|---|---|
+|----------|----|-----|-----|----|----|
 | `Surrogates.jl` (this work) | Julia | GEK, GEKPLS | SRBF, DYCORS, SOP, EI, LCBS | SMB, RTEA | ForwardDiff, Zygote |
 | SMT [@bouhlel2019python; @saves2024smt] | Python | yes | EGO (EI, SBO, LCB), qEI batch | no | analytic derivatives |
 | pySOT [@eriksson2019pysot] | Python | no | SRBF, DYCORS, SOP, EI, LCB | no | no |
@@ -91,7 +91,7 @@ Third, hyperparameter fitting is posed as an `OptimizationProblem` and handed to
 
 # AI usage disclosure
 
-Generative AI was used in this project and is visible in its history. The Git log contains 46 commits authored under four AI-assisted identities and 53 commits carrying a `Co-Authored-By` trailer naming Claude; these cover refactoring, tests, documentation and bug fixes, all reviewed and merged through the normal pull-request process by human maintainers. This paper was drafted and revised with Anthropic's Claude via Claude Code; the authors verified every citation against publisher records, checked each claim against the source code, and are responsible for the content.
+Generative AI was used in this project and is visible in its history. As of v9.0.3, the Git log contains 54 commits authored under four AI-assisted identities and 51 commits carrying a `Co-Authored-By` trailer naming Claude; these cover refactoring, tests, documentation and bug fixes, all reviewed and merged through the normal pull-request process by human maintainers. This paper was drafted and revised with Anthropic's Claude via Claude Code; the authors verified every citation against publisher records, checked each claim against the source code, and are responsible for the content.
 
 # Acknowledgements
 

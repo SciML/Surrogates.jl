@@ -100,16 +100,39 @@ function Base.getproperty(k::Kriging, s::Symbol)
     return getfield(k, s)
 end
 
+@inline function _kriging_corr_entry(val, xi, theta, p, d)
+    if d == 1
+        return exp(-theta[1] * abs(val[1] - xi[1])^p[1])
+    end
+    s = theta[1] * abs(val[1] - xi[1])^p[1]
+    for l in 2:d
+        s += theta[l] * abs(val[l] - xi[l])^p[l]
+    end
+    return exp(-s)
+end
+
 # Correlation between `val` and each sample. Scalar samples index as length-1
 # containers (`(5.0)[1] === 5.0`), so one implementation serves both the scalar
 # and the multidimensional case.
 function _kriging_r(k::Kriging, val)
     x, theta, p = k.x, k.theta, k.p
     d = length(x[1])
-    return [
-        exp(-sum(theta[l] * abs(val[l] - x[i][l])^p[l] for l in 1:d))
-            for i in eachindex(x)
-    ]
+    return [_kriging_corr_entry(val, x[i], theta, p, d) for i in eachindex(x)]
+end
+
+# Evaluate `k.mu + dot(r(val), k.b)` without allocating the correlation vector.
+function _kriging_predict(k::Kriging, val)
+    x, b, theta, p = k.x, k.b, k.theta, k.p
+    isempty(x) && return k.mu
+    d = length(x[1])
+    i1 = firstindex(x)
+    acc = _kriging_corr_entry(val, x[i1], theta, p, d) * b[i1]
+    for i in (i1 + 1):lastindex(x)
+        xi = @inbounds x[i]
+        bi = @inbounds b[i]
+        acc += _kriging_corr_entry(val, xi, theta, p, d) * bi
+    end
+    return k.mu + acc
 end
 
 """
@@ -117,10 +140,10 @@ Gives the current estimate for 'val' with respect to the Kriging object k.
 """
 function (k::Kriging)(val)
     _check_dimension(k, val)
-    return k.mu + dot(_kriging_r(k, val), k.b)
+    return _kriging_predict(k, val)
 end
 
-(k::Kriging)(val::Number) = (_check_dimension(k, val); k.mu + dot(_kriging_r(k, val), k.b))
+(k::Kriging)(val::Number) = (_check_dimension(k, val); _kriging_predict(k, val))
 
 # Ordinary kriging: the trend basis is 𝟙 over every observation. Jones (2001)
 # eq. (5); see `_blup_std_error`.
@@ -167,16 +190,6 @@ end
 # interpolation; at 1e12 a Float64 solve still retains about four digits.
 const _KRIGING_KAPPA_MAX = 1.0e12
 
-function _copy_upper!(dst, src)
-    n = size(src, 1)
-    @inbounds for j in 1:n
-        for i in 1:j
-            dst[i, j] = src[i, j]
-        end
-    end
-    return dst
-end
-
 # The nugget that brings `cond(R + δI)` to `_KRIGING_KAPPA_MAX`, letting samples
 # lie close together without R going singular, at the cost of relaxing the
 # interpolation condition. Mohammadi et al, "An analytic comparison of
@@ -211,13 +224,13 @@ function _try_kriging_factorize!(R, work; condition_nugget = true)
     n = size(R, 1)
     T = eltype(R)
     nugget = if condition_nugget
-        _copy_upper!(work, R)
+        copyto!(UpperTriangular(work), UpperTriangular(R))
         _kriging_nugget!(work, T)
     else
         zero(T)
     end
     for _ in 1:8
-        _copy_upper!(work, R)
+        copyto!(UpperTriangular(work), UpperTriangular(R))
         @inbounds for i in 1:n
             work[i, i] += nugget
         end
@@ -228,6 +241,29 @@ function _try_kriging_factorize!(R, work; condition_nugget = true)
     return nothing
 end
 
+# Allocating, AD-differentiable nugget and factorization used by the final fit,
+# `_kriging_loglik`, and GEK. The MLE search uses the in-place `_kriging_nugget!`
+# and `_try_kriging_factorize!` helpers above.
+function _kriging_nugget(R, ::Type{T}) where {T <: Union{Float32, Float64}}
+    all(isfinite, R) || return zero(T)
+    S = Symmetric(R)
+    # At the matrix' own precision, so a Float64 literal does not promote a
+    # Float32 solve through `R + Diagonal(nugget)`.
+    κ = T(_KRIGING_KAPPA_MAX)
+    # One eigensolve: this dominates a likelihood evaluation, and the search
+    # makes thousands. It can fail to converge as an extreme scale drives R to
+    # the all-ones limit, leaving the escalation below to size the nugget.
+    λdiff = try
+        λ = eigvals(S)
+        λ[end] - κ * λ[1]
+    catch e
+        e isa LAPACKException || rethrow()
+        return zero(T)
+    end
+    return λdiff ≥ 0 ? λdiff / (κ - 1) : zero(λdiff)
+end
+_kriging_nugget(R, ::Type) = zero(eltype(R))
+
 # Factorize the regularized correlation matrix, escalating the nugget if
 # round-off leaves it marginally indefinite. `condition_nugget = false` skips the
 # eigenvalue criterion for callers that only need the factorization to exist; the
@@ -235,8 +271,15 @@ end
 # regularization the final fit will use.
 function _try_kriging_factorize(R; condition_nugget = true)
     all(isfinite, R) || return nothing
-    work = similar(R)
-    return _try_kriging_factorize!(R, work; condition_nugget = condition_nugget)
+    n = size(R, 1)
+    T = eltype(R)
+    nugget = condition_nugget ? _kriging_nugget(R, T) : zero(T)
+    for _ in 1:8
+        F = cholesky(Symmetric(R + Diagonal(fill(nugget, n))), check = false)
+        issuccess(F) && return F
+        nugget = iszero(nugget) ? n * eps(real(float(T))) : 10 * nugget
+    end
+    return nothing
 end
 
 function _kriging_factorize(R)
@@ -254,13 +297,10 @@ end
 # Generalized least squares for the constant trend, given a factorization of R.
 function _kriging_gls(F, y, n)
     one_vec = ones(eltype(y), n)
-    L = F.U'
-    u = L \ one_vec
-    v = L \ y
-    mu = dot(u, v) / dot(u, u)
-    w = v - mu * u
-    sigma = dot(w, w) / n
-    b = F.U \ w
+    mu = dot(one_vec, F \ y) / dot(one_vec, F \ one_vec)
+    y_minus_1mu = y - one_vec * mu
+    b = F \ y_minus_1mu
+    sigma = dot(y_minus_1mu, b) / n
     return mu, b, sigma
 end
 
@@ -330,7 +370,7 @@ function _kriging_pairwise_powers(x, p, ::Type{T}) where {T}
     d = length(x[1])
     m = (n * (n - 1)) ÷ 2
     D = Matrix{T}(undef, m, d)
-    @inbounds for l in 1:d
+    for l in 1:d
         pl = p[l]
         k = 0
         if pl == 2
@@ -339,7 +379,11 @@ function _kriging_pairwise_powers(x, p, ::Type{T}) where {T}
                 for i in 1:(j - 1)
                     k += 1
                     dx = x[i][l] - xjl
-                    D[k, l] = dx * dx
+                    # Only skip `abs(dx)^pl` when `dx` is already at target floating
+                    # type `T`; integer differences would otherwise wrap before
+                    # promotion. User-data indexing stays bounds-checked to reject
+                    # ragged samples.
+                    @inbounds D[k, l] = dx isa T ? dx * dx : abs(dx)^pl
                 end
             end
         else
@@ -347,7 +391,7 @@ function _kriging_pairwise_powers(x, p, ::Type{T}) where {T}
                 xjl = x[j][l]
                 for i in 1:(j - 1)
                     k += 1
-                    D[k, l] = abs(x[i][l] - xjl)^pl
+                    @inbounds D[k, l] = abs(x[i][l] - xjl)^pl
                 end
             end
         end
@@ -403,26 +447,10 @@ end
 function _kriging_correlation(x, p, theta)
     n = length(x)
     d = length(x[1])
-    T = float(promote_type(eltype(first(x)), eltype(p), eltype(theta)))
-    R = Matrix{T}(undef, n, n)
-    diag_val = all(isfinite, theta) ? one(T) : T(NaN)
-    @inbounds for j in 1:n
-        R[j, j] = diag_val
-        xj = x[j]
-        for i in 1:(j - 1)
-            xi = x[i]
-            acc = zero(T)
-            for l in 1:d
-                pl = p[l]
-                dx = xi[l] - xj[l]
-                acc += theta[l] * (pl == 2 ? dx * dx : abs(dx)^pl)
-            end
-            val = exp(-acc)
-            R[i, j] = val
-            R[j, i] = val
-        end
-    end
-    return R
+    return [
+        exp(-sum(theta[l] * abs(x[i][l] - x[j][l])^p[l] for l in 1:d))
+            for i in 1:n, j in 1:n
+    ]
 end
 
 function _calc_kriging_coeffs(x, y, p, theta)
@@ -496,6 +524,9 @@ function _fit_kriging_theta(x, y, p, theta0; kwargs...)
     # `_fit_theta` evaluates in Float64 (or wider if the design is, e.g., BigFloat).
     T = float(promote_type(eltype(first(x)), eltype(p), Float64))
     Ty = float(promote_type(T, eltype(y)))
+    if !isconcretetype(T) || !isconcretetype(Ty)
+        return _fit_theta(theta -> _kriging_loglik(x, y, p, theta), theta0; kwargs...)
+    end
     D = _kriging_pairwise_powers(x, p, T)
     R = zeros(T, n, n)
     work = zeros(T, n, n)
